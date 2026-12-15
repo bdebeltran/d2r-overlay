@@ -10,3 +10,4 @@ overlay_settings.json
 tz-shown.json
 data/icons/
 .env
+docs/*
