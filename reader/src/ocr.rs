@@ -22,7 +22,7 @@ pub struct ReadLine {
 
 impl LineReader {
     #[cfg(feature = "ort")]
-    pub fn load(path: &str) -> Result<Self, Box<dyn Error>> {
+    pub fn load(path: impl AsRef<std::path::Path>) -> Result<Self, Box<dyn Error>> {
         let session = ort::session::Session::builder()?.commit_from_file(path)?;
         let charset = session
             .metadata()?

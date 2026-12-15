@@ -50,7 +50,7 @@ fn row_variant(id: Option<u32>) -> BTreeMap<String, String> {
         .unwrap_or_default()
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize)]
 pub struct StatRoll {
     pub value: u32,
     pub min: u32,
@@ -76,7 +76,7 @@ impl StatRoll {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize)]
 pub struct BestTier {
     pub min: u32,
     pub max: u32,
@@ -454,7 +454,7 @@ fn legacy_rows() -> Vec<LegacyRow> {
     struct NameList {
         items: Vec<LegacyRow>,
     }
-    serde_json::from_str::<NameList>(include_str!("../data/item_names.json"))
+    serde_json::from_str::<NameList>(include_str!("../../data/item_names.json"))
         .expect("data/item_names.json is valid")
         .items
 }
@@ -504,7 +504,7 @@ pub fn load() {
     let started = std::time::Instant::now();
     let known = items();
     if !known.is_empty() {
-        println!(
+        eprintln!(
             "{} items known by name ({} ms).",
             known.len(),
             started.elapsed().as_millis()

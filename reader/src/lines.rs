@@ -255,10 +255,10 @@ pub fn put_gray_base(read: &mut Vec<ReadLine>, at: usize, found: Vec<ReadLine>, 
     };
     let (_, top, _, height) = read[at].bbox;
     if base.bbox.1.abs_diff(top) < height / 2 {
-        println!("[OCR] A gray base read again: {:?} -> {:?}", read[at].text, base.text);
+        eprintln!("[OCR] A gray base read again: {:?} -> {:?}", read[at].text, base.text);
         read[at] = base;
     } else if base.bbox.1 < top {
-        println!("[OCR] A gray base under the name, read again: {:?}", base.text);
+        eprintln!("[OCR] A gray base under the name, read again: {:?}", base.text);
         read.insert(at, base);
     }
 }
@@ -581,7 +581,7 @@ pub fn is_fixed_line(line: &str) -> bool {
 pub fn stash_hints() -> &'static Regex {
     static HINTS: OnceLock<Regex> = OnceLock::new();
     HINTS.get_or_init(|| {
-        Regex::new(r"^HOLD SHIFT TO COMPARE$|^(?:SHIFT|CTRL) \+ LEFT CLICK TO ").unwrap()
+        Regex::new(r"^HOLD SHIFT TO COMPARE$|^(?:SHIFT|CTRL(?: +\+? *SHIFT)?) +\+ +LEFT CLICK TO ").unwrap()
     })
 }
 
@@ -684,13 +684,13 @@ pub fn put_gray_name(
             found.retain(|line| {
                 let name = names_base(&line.text, bases);
                 if !name {
-                    println!("[OCR] A dim line above the first fixed line, no name, left out: {:?}", line.text);
+                    eprintln!("[OCR] A dim line above the first fixed line, no name, left out: {:?}", line.text);
                 }
                 name
             });
         }
         for line in &found {
-            println!("[OCR] A dim line above the first fixed line, read again: {:?}", line.text);
+            eprintln!("[OCR] A dim line above the first fixed line, read again: {:?}", line.text);
         }
         read.splice(at..at, found);
         return;
@@ -701,7 +701,7 @@ pub fn put_gray_name(
         .into_iter()
         .find(|line| same_row(line) && names_base(&line.text, bases))
     {
-        println!("[OCR] A gray name read again: {:?} -> {:?}", read[at].text, name.text);
+        eprintln!("[OCR] A gray name read again: {:?} -> {:?}", read[at].text, name.text);
         read[at] = name;
     }
 }

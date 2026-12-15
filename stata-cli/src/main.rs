@@ -1,0 +1,74 @@
+use image::{ImageFormat, io::Reader};
+use stata_analysis::Analyzer;
+use std::error::Error;
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+use std::time::Instant;
+
+const USAGE: &str = "Usage: stata-cli analyze <screenshot.png> [--assets <directory>]";
+
+fn main() -> ExitCode {
+    match run() {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("stata-cli: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn run() -> Result<(), Box<dyn Error>> {
+    let mut args = std::env::args_os().skip(1);
+    let command = args.next();
+    if command
+        .as_deref()
+        .is_some_and(|arg| arg == "--help" || arg == "-h")
+    {
+        println!("{USAGE}");
+        return Ok(());
+    }
+    if !command.as_deref().is_some_and(|arg| arg == "analyze") {
+        return Err(USAGE.into());
+    }
+    let input = PathBuf::from(args.next().ok_or(USAGE)?);
+    let assets = match args.next() {
+        None => Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .expect("the CLI crate has a workspace parent")
+            .to_owned(),
+        Some(flag) if flag == "--assets" => PathBuf::from(args.next().ok_or(USAGE)?),
+        Some(_) => return Err(USAGE.into()),
+    };
+    if args.next().is_some() {
+        return Err(USAGE.into());
+    }
+
+    let mut decoder =
+        Reader::open(&input).map_err(|error| format!("open {}: {error}", input.display()))?;
+    decoder.set_format(ImageFormat::Png);
+    let image = decoder
+        .decode()
+        .map_err(|error| format!("decode PNG {}: {error}", input.display()))?;
+
+    let started = Instant::now();
+    let mut analyzer = Analyzer::load(&assets)?;
+    let initialization_ms = started.elapsed().as_secs_f64() * 1_000.0;
+    let result = analyzer.analyze(&image)?;
+    let document = serde_json::json!({
+        "outcome": result.outcome,
+        "bbox": result.bbox,
+        "lines": result.lines,
+        "item": result.item,
+        "timings": {
+            "initialization_ms": initialization_ms,
+            "detection_ms": result.timings.detection_ms,
+            "ocr_ms": result.timings.ocr_ms,
+            "identification_ms": result.timings.identification_ms
+        }
+    });
+    let mut stdout = io::stdout().lock();
+    serde_json::to_writer(&mut stdout, &document)?;
+    writeln!(stdout)?;
+    Ok(())
+}

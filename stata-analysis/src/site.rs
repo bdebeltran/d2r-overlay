@@ -25,12 +25,17 @@ pub fn load() {
 }
 
 pub fn get() -> Option<&'static Site> {
+    load_from(Path::new(CATALOG_DIR))
+}
+
+/// Load the process catalog from the supplied directory on first use.
+pub fn load_from(dir: &Path) -> Option<&'static Site> {
     SITE.get_or_init(|| {
         let started = Instant::now();
-        for path in catalog_files(Path::new(CATALOG_DIR)) {
+        for path in catalog_files(dir) {
             match read(&path) {
                 Ok((site, skipped_items)) => {
-                    println!(
+                    eprintln!(
                         "Catalog {} loaded: {} templates, {} items ({} ms).",
                         path.display(),
                         site.templates.len(),
@@ -55,7 +60,7 @@ pub fn get() -> Option<&'static Site> {
         eprintln!(
             "No catalog: no item is known by name and lines the lexicon lacks stay uppercase (no \
              {}/catalog-*.json loads).",
-            CATALOG_DIR
+            dir.display()
         );
         None
     })

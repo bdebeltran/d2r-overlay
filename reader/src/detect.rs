@@ -76,7 +76,7 @@ pub fn detect_with_confidence(
     let Some((cx, cy, bw, bh)) = best_bbox else {
         return Ok(None);
     };
-    println!(
+    eprintln!(
         "[ONNX] Best detection: conf={:.3}, cx={:.1}, cy={:.1}, w={:.1}, h={:.1}",
         best_conf, cx, cy, bw, bh
     );
@@ -95,7 +95,7 @@ pub fn detect_with_confidence(
     let h = y2.saturating_sub(y1);
 
     if w < 30 || h < 20 {
-        println!("[ONNX] Detection too small ({}x{}), ignoring", w, h);
+        eprintln!("[ONNX] Detection too small ({}x{}), ignoring", w, h);
         return Ok(None);
     }
 
@@ -116,7 +116,7 @@ pub fn widen_to_text_on(screen: &DynamicImage, gray: &DynamicImage, bbox: Bbox) 
         raising(screen, screen, bbox).max(raising(screen, gray, bbox))
     };
     if up > 0 {
-        println!(
+        eprintln!(
             "[Tooltip] The top line runs past the detected box: raised by {} px",
             up
         );
@@ -124,7 +124,7 @@ pub fn widen_to_text_on(screen: &DynamicImage, gray: &DynamicImage, bbox: Bbox) 
     let (y, mut h) = (y - up, h + up);
     let down = lowering(screen, (x, y, w, h));
     if down > 0 {
-        println!(
+        eprintln!(
             "[Tooltip] The last line runs past the detected box: lowered by {} px",
             down
         );
@@ -147,7 +147,7 @@ pub fn widen_to_text_on(screen: &DynamicImage, gray: &DynamicImage, bbox: Bbox) 
         }
         let new_x = x.saturating_sub(left);
         let new_right = (x + w + right).min(screen.width());
-        println!(
+        eprintln!(
             "[Tooltip] A line runs past the detected box: widened by {} px on the left, {} px on the right",
             x - new_x,
             new_right - x - w
@@ -395,7 +395,7 @@ pub fn ends_on_screen(
         let left_open = first > 0 && left - first <= end_gap;
         let right_open = after < screen.width() && after - 1 - right <= end_gap;
         let (l, r) = (left as i64, right as i64);
-        println!(
+        eprintln!(
             "[Tooltip] The line at y {} runs past the box's sides: from x {} to {}",
             y + top,
             l,
@@ -410,7 +410,7 @@ pub fn ends_on_screen(
             _ => (middle - r, r, Some(r + 1 - (x + w) as i64)),
         };
         if past.is_none_or(|past| past < min_past) {
-            println!("[Tooltip] Its ends can't be told, left as it is");
+            eprintln!("[Tooltip] Its ends can't be told, left as it is");
             continue;
         }
         let new_left = (l - pad).max(0) as u32;
@@ -419,7 +419,7 @@ pub fn ends_on_screen(
         let at_new_edge = (new_left < x && (new_left..new_left + edge_clear).any(&has_text))
             || (new_right > x + w && (new_right - edge_clear..new_right).any(&has_text));
         if at_new_edge {
-            println!("[Tooltip] Its ends can't be told from what it runs into, left as it is");
+            eprintln!("[Tooltip] Its ends can't be told from what it runs into, left as it is");
             continue;
         }
         widening.0 = widening.0.max(x.saturating_sub(new_left));
@@ -485,15 +485,15 @@ pub fn letter_gap_ends(
                 }
             }
             if end < x {
-                println!(
+                eprintln!(
                     "[Tooltip] The line at y {} goes on past the box's left side through letter gaps: to x {}",
                     y + line.top,
                     end
                 );
                 if taller {
-                    println!("[Tooltip] It runs into something taller than a line, left as it is");
+                    eprintln!("[Tooltip] It runs into something taller than a line, left as it is");
                 } else if first > 0 && end - first <= gap {
-                    println!("[Tooltip] It is still going there, left as it is");
+                    eprintln!("[Tooltip] It is still going there, left as it is");
                 } else {
                     widening.0 = widening.0.max(x - end.saturating_sub(pad));
                 }
@@ -511,15 +511,15 @@ pub fn letter_gap_ends(
                 }
             }
             if end >= x + w {
-                println!(
+                eprintln!(
                     "[Tooltip] The line at y {} goes on past the box's right side through letter gaps: to x {}",
                     y + line.top,
                     end
                 );
                 if taller {
-                    println!("[Tooltip] It runs into something taller than a line, left as it is");
+                    eprintln!("[Tooltip] It runs into something taller than a line, left as it is");
                 } else if after < screen.width() && after - 1 - end <= gap {
-                    println!("[Tooltip] It is still going there, left as it is");
+                    eprintln!("[Tooltip] It is still going there, left as it is");
                 } else {
                     let new_right = (end + 1 + pad).min(screen.width());
                     widening.1 = widening.1.max(new_right - (x + w));
@@ -545,7 +545,7 @@ pub fn find_tooltip(session: &mut dyn Model, img: &DynamicImage) -> Result<Optio
     if top >= found.1 && bottom <= found.1 + found.3 {
         return Ok(Some(found));
     }
-    println!(
+    eprintln!(
         "[Tooltip] The tooltip's lines run on past the detected box on a crop: grown to y {}-{}",
         top, bottom
     );

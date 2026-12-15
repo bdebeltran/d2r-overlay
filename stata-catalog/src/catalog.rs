@@ -79,6 +79,8 @@ pub struct Item {
     pub kind: String,
     pub name: String,
     pub base: Option<String>,
+    #[serde(default)]
+    pub upgrades: Vec<Upgrade>,
     pub set: Option<String>,
     pub sockets: Option<[i64; 2]>,
     pub ladder_only: Option<LadderOnly>,
@@ -123,6 +125,11 @@ pub struct Item {
     pub partial: Vec<Tier>,
     #[serde(default)]
     pub full: Vec<ItemLine>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct Upgrade {
+    pub base: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]

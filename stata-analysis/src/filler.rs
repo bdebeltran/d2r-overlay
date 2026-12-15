@@ -1,5 +1,5 @@
 use crate::catalog::{self, CatalogLine, KnownItem, OnItem, StatRoll};
-use crate::pipeline::D2Item;
+use crate::D2Item;
 use crate::site::{self, Site};
 use stata_catalog::catalog::{ItemLine, Lines};
 use stata_catalog::{LineMatch, Status};
@@ -11,21 +11,21 @@ const MOST_SPLITS: usize = 20_000;
 const MOST_TRIES: usize = 100_000;
 const BLUNT_UNDEAD: &str = "stat:item_undeaddamage_percent";
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
 pub struct Filler {
     pub sockets: u32,
     pub line: usize,
     pub filled: Option<Filled>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize)]
 pub struct Filled {
     pub lines: Vec<usize>,
     pub added: Vec<Added>,
     pub socketables: Vec<Socketable>,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
 pub struct Added {
     pub line: usize,
     pub own: u32,
@@ -47,7 +47,7 @@ impl Added {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
 pub enum Kind {
     Rune,
     Gem,
@@ -62,7 +62,7 @@ impl Kind {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
 pub struct Socketable {
     pub name: String,
     pub kind: Kind,
@@ -297,7 +297,7 @@ pub fn read(
     let runes = match split_runes(quoted) {
         Some(runes) if runes.len() <= alone.sockets as usize => runes,
         _ => {
-            println!(
+            eprintln!(
                 "[Filler] {}: {quoted:?} names no runes for its {} sockets, read from its stat lines",
                 known.name, alone.sockets
             );
@@ -314,7 +314,7 @@ pub fn read(
         names
     };
     if rune_names(&alone) != rune_names(&named) {
-        println!(
+        eprintln!(
             "[Filler] {}: the tooltip names {}, the stat lines alone read {}",
             known.name,
             runes.join(" "),
@@ -433,7 +433,7 @@ fn reading(
     let mut touched = vec![false; evidence.len()];
     search.walk(&mut left, &mut touched, 0, &mut Vec::new());
     if search.gave_up {
-        println!(
+        eprintln!(
             "[Filler] {}: gave up after {} values tried and {} ways kept, filled, unnamed",
             known.name,
             search.tries,

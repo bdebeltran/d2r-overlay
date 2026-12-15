@@ -1,5 +1,5 @@
 [workspace]
-members = [".", "tauri", "stata-client", "stata-catalog", "pixel-match", "reader"]
+members = [".", "tauri", "stata-client", "stata-catalog", "pixel-match", "reader", "stata-analysis", "stata-cli"]
 default-members = [".", "tauri", "reader"]
 
 [package]
@@ -41,6 +41,7 @@ windows = { version = "0.62", features = [
 ort = "2.0.0-rc.12"
 reader = { path = "reader", features = ["ort"] }
 regex = "1.13.1"
+stata-analysis = { path = "stata-analysis" }
 stata-client = { path = "stata-client" }
 stata-catalog = { path = "stata-catalog" }
 pixel-match = { path = "pixel-match" }

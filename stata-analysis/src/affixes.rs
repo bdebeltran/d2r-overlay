@@ -61,7 +61,7 @@ fn normalize_types(codes: &mut [String]) {
 fn table() -> &'static Affixes {
     static TABLE: OnceLock<Affixes> = OnceLock::new();
     TABLE.get_or_init(|| {
-        let mut table: Table = serde_json::from_str(include_str!("../data/magic_affixes.json"))
+        let mut table: Table = serde_json::from_str(include_str!("../../data/magic_affixes.json"))
             .expect("data/magic_affixes.json is valid");
         table.affixes.retain(|a| a.level <= MAX_ITEM_LEVEL);
         for affix in &mut table.affixes {
