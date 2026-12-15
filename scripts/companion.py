@@ -1,0 +1,456 @@
+#!/usr/bin/python3
+"""Local GTK companion for the D2R capture diagnostic."""
+
+import argparse
+import json
+from pathlib import Path
+import signal
+import sys
+import time
+
+import gi
+
+gi.require_version("Gtk", "3.0")
+gi.require_version("Gdk", "3.0")
+from gi.repository import Gdk, Gio, GLib, Gtk
+
+SCRIPTS = Path(__file__).resolve().parent
+DEFAULT_CLI = SCRIPTS.parent / "target/debug/stata-cli"
+ECONOMIES = {
+    "sc-ladder": ("SC Ladder", "softcore", True),
+    "sc-nonladder": ("SC Non-Ladder", "softcore", False),
+    "hc-ladder": ("HC Ladder", "hardcore", True),
+    "hc-nonladder": ("HC Non-Ladder", "hardcore", False),
+}
+STYLE = """
+window { background-color: #1b1a18; color: #f3ede2; }
+headerbar { background-image: none; background-color: #231f1b; color: #f3ede2; }
+label { color: #f3ede2; }
+button { background-image: none; background-color: #373026; color: #f3ede2; }
+button.suggested-action { background-color: #a77a3e; color: #16130f; }
+button:disabled { background-color: #292622; color: #9d9385; }
+.status { color: #c6b9a5; }
+.heading { font-family: serif; font-size: 26px; color: #f4cd89; }
+.modifier { color: #e5d7bc; }
+.roll { color: #b9aa91; }
+separator { background-color: #4b4134; }
+"""
+
+
+class Child:
+    """Drain both pipes asynchronously and finish once the child has exited."""
+
+    def __init__(self, argv, on_line, on_finished):
+        self.process = Gio.Subprocess.new(
+            argv, Gio.SubprocessFlags.STDOUT_PIPE | Gio.SubprocessFlags.STDERR_PIPE
+        )
+        self.on_line = on_line
+        self.on_finished = on_finished
+        self.error = ""
+        self.finished = False
+        self.exited = False
+        self.pending = 2
+        self.watchdog = None
+        self.read(self.process.get_stdout_pipe(), True, bytearray())
+        self.read(self.process.get_stderr_pipe(), False, bytearray())
+        self.process.wait_async(None, self.waited)
+
+    def read(self, stream, stdout, pending):
+        stream.read_bytes_async(8192, GLib.PRIORITY_DEFAULT, None, self.read_chunk, (stdout, pending))
+
+    def read_chunk(self, stream, result, context):
+        stdout, pending = context
+        try:
+            data = stream.read_bytes_finish(result).get_data()
+        except GLib.Error as error:
+            self.error = error.message
+            data = b""
+        if data:
+            pending.extend(data)
+            lines = pending.split(b"\n")
+            pending[:] = lines.pop()
+            for line in lines:
+                self.report(line, stdout)
+            self.read(stream, stdout, pending)
+            return
+        if pending:
+            self.report(pending, stdout)
+        self.pending -= 1
+        self.finish()
+
+    def report(self, data, stdout):
+        line = data.decode("utf-8", errors="replace").strip()
+        if not line:
+            return
+        if stdout:
+            self.on_line(line)
+        else:
+            self.error = line
+
+    def waited(self, process, result):
+        process.wait_finish(result)
+        self.exited = True
+        self.finish()
+
+    def finish(self):
+        if not self.exited or self.pending or self.finished:
+            return
+        self.finished = True
+        if self.watchdog is not None:
+            GLib.source_remove(self.watchdog)
+            self.watchdog = None
+        self.on_finished(self.process.get_successful(), self.error)
+
+    def stop(self):
+        if self.finished or self.exited or self.watchdog is not None:
+            return
+        self.process.send_signal(signal.SIGINT)
+        self.watchdog = GLib.timeout_add_seconds(7, self.force_stop)
+
+    def force_stop(self):
+        self.watchdog = None
+        if not self.exited:
+            self.process.force_exit()
+        return GLib.SOURCE_REMOVE
+
+
+def label(text="", css=""):
+    widget = Gtk.Label(label=text, xalign=0, yalign=0.5)
+    widget.set_line_wrap(True)
+    widget.set_selectable(True)
+    if css:
+        widget.get_style_context().add_class(css)
+    return widget
+
+
+def button(text, action):
+    widget = Gtk.Button.new_with_mnemonic(text)
+    widget.connect("clicked", action)
+    return widget
+
+
+class Companion:
+    def __init__(self, cli):
+        self.cli = cli
+        self.child = None
+        self.mode = None
+        self.stopping = False
+        self.closing = False
+        self.got_result = False
+        self.price_item = None
+        self.quote_generation = 0
+        self.quote_process = None
+        self.quote_blocked_until = 0
+
+        self.window = Gtk.Window(title="Stata.gg Companion")
+        self.window.set_default_size(540, 630)
+        self.window.set_size_request(360, 320)
+        self.window.connect("delete-event", self.close)
+        self.window.connect("destroy", lambda *_: Gtk.main_quit())
+        header = Gtk.HeaderBar(title="Stata.gg Companion", show_close_button=True)
+        self.window.set_titlebar(header)
+
+        body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=16, margin=20)
+        self.window.add(body)
+        toolbar = Gtk.Box(spacing=8)
+        body.pack_start(toolbar, False, False, 0)
+        self.source = Gtk.ComboBoxText()
+        self.source.append("monitor", "Monitor")
+        self.source.append("window", "Game window")
+        self.source.set_active_id("monitor")
+        self.source.get_accessible().set_name("Capture source")
+        toolbar.pack_start(self.source, False, False, 0)
+        self.start_button = button("_Start sharing", self.start)
+        self.start_button.get_style_context().add_class("suggested-action")
+        toolbar.pack_start(self.start_button, False, False, 0)
+        self.stop_button = button("S_top", self.stop)
+        toolbar.pack_start(self.stop_button, False, False, 0)
+        self.file_button = button("_Open PNG", self.open_file)
+        header.pack_start(self.file_button)
+
+        self.status = label("Open a Diablo screenshot or start sharing to use your COSMIC shortcut.", "status")
+        body.pack_start(self.status, False, False, 0)
+        body.pack_start(Gtk.Separator(), False, False, 0)
+        self.price_controls = Gtk.Box(spacing=8)
+        self.economy = Gtk.ComboBoxText()
+        self.economy.append("none", "Select RotW realm")
+        for key, (name, _, _) in ECONOMIES.items():
+            self.economy.append(key, name)
+        self.economy.set_active_id("none")
+        self.economy.get_accessible().set_name("Pricing realm")
+        self.economy.connect("changed", self.realm_changed)
+        self.price_controls.pack_start(self.economy, False, False, 0)
+        self.quote_button = button("_Check price", self.check_price)
+        self.price_controls.pack_start(self.quote_button, False, False, 0)
+        body.pack_start(self.price_controls, False, False, 0)
+        self.price_status = label("", "status")
+        body.pack_start(self.price_status, False, False, 0)
+
+        scroll = Gtk.ScrolledWindow()
+        scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        body.pack_start(scroll, True, True, 0)
+        self.result = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10, margin_bottom=12)
+        scroll.add(self.result)
+        self.message("No item captured")
+        self.controls()
+
+    def controls(self):
+        idle = self.child is None and not self.closing
+        for widget in (self.start_button, self.file_button, self.source):
+            widget.set_sensitive(idle)
+        self.stop_button.set_sensitive(not idle and self.mode == "live" and not self.stopping)
+
+    def clear(self):
+        for child in self.result.get_children():
+            child.destroy()
+
+    def message(self, title):
+        self.price_item = None
+        self.realm_changed()
+        self.clear()
+        self.result.pack_start(label(title, "heading"), False, False, 0)
+        self.result.show_all()
+
+    def start(self, *_):
+        self.launch(
+            "live",
+            [
+                sys.executable, "-B", str(SCRIPTS / "capture-portal.py"), "listen",
+                "--events", "--source", self.source.get_active_id(), "--cli", str(self.cli),
+            ],
+            "Select the game display in the desktop source picker.",
+        )
+
+    def open_file(self, *_):
+        picker = Gtk.FileChooserNative.new(
+            "Open a Diablo screenshot", self.window, Gtk.FileChooserAction.OPEN, "Open", "Cancel"
+        )
+        png = Gtk.FileFilter()
+        png.set_name("PNG screenshots")
+        png.add_mime_type("image/png")
+        picker.add_filter(png)
+        if picker.run() == Gtk.ResponseType.ACCEPT:
+            self.analyze_file(Path(picker.get_filename()))
+        picker.destroy()
+
+    def analyze_file(self, path):
+        self.launch("file", [str(self.cli), "analyze", str(path)], "Reading screenshot…")
+
+    def launch(self, mode, argv, status):
+        if self.child is not None or self.closing:
+            return
+        self.message("Waiting for an item" if mode == "live" else "Reading screenshot")
+        if not self.cli.is_file():
+            self.status.set_text("Build the analyzer with cargo build --locked -p stata-cli, then try again.")
+            return
+        self.mode = mode
+        self.got_result = False
+        self.stopping = False
+        self.status.set_text(status)
+        try:
+            self.child = Child(argv, self.receive, self.finished)
+        except GLib.Error as error:
+            self.mode = None
+            self.status.set_text(error.message)
+        self.controls()
+
+    def receive(self, line):
+        if self.stopping or self.closing:
+            return
+        try:
+            result = json.loads(line)
+            event = result.get("event")
+            if event == "armed":
+                self.status.set_text("Sharing is active. Hover over an item and press your COSMIC shortcut.")
+            elif event == "capturing":
+                self.status.set_text("Reading the current frame…")
+                self.message("Reading item")
+            elif event == "capture_error":
+                self.status.set_text(result["message"])
+                self.message("Capture failed")
+            else:
+                self.render(result.get("analysis", result))
+        except (ValueError, KeyError, TypeError, AttributeError):
+            self.status.set_text("The analyzer returned an invalid response.")
+            self.message("Capture failed")
+
+    def render(self, analysis):
+        item = analysis["item"]
+        if item is None:
+            outcomes = {
+                "no_tooltip": "No tooltip found",
+                "non_item_label": "This tooltip is not an item",
+                "unreadable_text": "Tooltip text could not be read",
+            }
+            self.message(outcomes[analysis["outcome"]])
+            if analysis["lines"]:
+                self.result.pack_start(label("\n".join(analysis["lines"]), "modifier"), False, False, 0)
+        else:
+            self.message(item["name"])
+            metadata = [item["rarity"], item["base_item"], item["base_tier"]]
+            self.result.pack_start(label(" · ".join(part for part in metadata if part), "status"), False, False, 0)
+            facts = (
+                ("Required level", item["required_level"]),
+                ("Defense", item["defense"]),
+                ("Damage", item["damage"]),
+            )
+            for name, value in facts:
+                if value is not None:
+                    self.result.pack_start(label(f"{name} {value}"), False, False, 0)
+            for key, name in (("defense_roll", "Defense roll"), ("base_defense", "Base defense roll")):
+                if (roll := item.get(key)) is not None:
+                    self.result.pack_start(
+                        label(f"{name} {roll['value']} · {roll['min']}–{roll['max']}", "roll"),
+                        False, False, 0,
+                    )
+
+            modifiers = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6, margin_top=10)
+            self.result.pack_start(modifiers, False, False, 0)
+            rolls = item["rolls"]
+            for index, stat in enumerate(item["stats"]):
+                row = Gtk.Box(spacing=12)
+                row.pack_start(label(stat, "modifier"), True, True, 0)
+                if index < len(rolls) and (roll := rolls[index]) is not None:
+                    row.pack_end(label(f"{roll['min']}–{roll['max']}", "roll"), False, False, 0)
+                modifiers.pack_start(row, False, False, 0)
+
+        self.price_item = analysis.get("price_item")
+        self.realm_changed()
+        self.got_result = True
+        status = "Sharing is active. Press your shortcut to capture again." if self.mode == "live" else "Screenshot analyzed locally."
+        self.status.set_text(status)
+        self.result.show_all()
+
+    def realm_changed(self, *_):
+        self.quote_generation += 1
+        self.price_status.set_text("")
+        self.update_quote_button()
+
+    def update_quote_button(self):
+        self.quote_button.set_sensitive(
+            self.price_item is not None and self.economy.get_active_id() in ECONOMIES
+            and self.quote_process is None and not self.closing
+        )
+
+    def check_price(self, *_):
+        realm = self.economy.get_active_id()
+        if self.price_item is None or realm not in ECONOMIES or self.quote_process is not None:
+            return
+        remaining = self.quote_blocked_until - time.monotonic()
+        if remaining > 0:
+            self.price_status.set_text(f"Rate limited. Try again in {int(remaining) + 1} seconds.")
+            return
+        _, mode, ladder = ECONOMIES[realm]
+        request = {"economy": {"mode": mode, "ladder": ladder, "game": "rotw"}, "item": self.price_item}
+        try:
+            self.quote_process = Gio.Subprocess.new(
+                [sys.executable, "-B", str(SCRIPTS / "stata-account.py"), "quote"],
+                Gio.SubprocessFlags.STDIN_PIPE | Gio.SubprocessFlags.STDOUT_PIPE | Gio.SubprocessFlags.STDERR_PIPE,
+            )
+        except GLib.Error as error:
+            self.price_status.set_text(error.message)
+            return
+        self.price_status.set_text("Checking price with Stata.gg…")
+        self.update_quote_button()
+        self.quote_process.communicate_utf8_async(
+            json.dumps(request), None, self.price_finished, self.quote_generation
+        )
+
+    def price_finished(self, process, result, generation):
+        self.quote_process = None
+        if self.closing:
+            return
+        self.update_quote_button()
+        try:
+            _, output, errors = process.communicate_utf8_finish(result)
+            if not process.get_successful():
+                if generation == self.quote_generation:
+                    self.price_status.set_text(errors.strip() or "Price lookup failed.")
+                return
+            quote = json.loads(output)
+            status = quote["status"]
+            if status == "throttled":
+                delay = max(1, quote["retry_after"])
+                self.quote_blocked_until = time.monotonic() + delay
+            if generation != self.quote_generation:
+                return
+            if status == "priced":
+                basis = quote.get("basis")
+                detail = f" · {basis}" if basis and basis != "current" else ""
+                as_of = quote.get("as_of")
+                if as_of:
+                    detail += f" · {as_of}"
+                text = f"Estimate {quote['count']:g} {quote['rune']}{detail}"
+            elif status == "throttled":
+                text = f"Rate limited. Try again in {delay} seconds."
+            else:
+                text = {
+                    "signed_out": "Pair first with scripts/stata-account.py pair.",
+                    "unauthorized": "Pairing expired or was revoked. Sign out, then pair again.",
+                    "no_estimate": "Stata.gg has no rune estimate for this item.",
+                    "refused": "Stata.gg declined this price request.",
+                    "unavailable": "Stata.gg is unavailable. Local recognition is active.",
+                }.get(status, "Price lookup failed.")
+            self.price_status.set_text(text)
+        except (GLib.Error, ValueError, KeyError, TypeError):
+            if generation == self.quote_generation:
+                self.price_status.set_text("Price lookup returned an invalid response.")
+
+    def stop(self, *_):
+        if self.child is not None and not self.stopping:
+            self.stopping = True
+            self.status.set_text("Stopping capture…")
+            self.controls()
+            self.child.stop()
+
+    def finished(self, success, error):
+        mode = self.mode
+        self.child = None
+        self.mode = None
+        if self.closing:
+            self.window.destroy()
+            return
+        if self.stopping:
+            self.status.set_text("Sharing stopped.")
+            self.message("No item captured")
+        elif not success or (mode == "file" and not self.got_result):
+            self.status.set_text(error or "The analyzer exited without a result.")
+            self.message("Analysis unavailable" if mode == "file" else "Screen sharing ended")
+        elif mode == "live":
+            self.status.set_text("Sharing stopped.")
+        self.stopping = False
+        self.controls()
+
+    def close(self, *_):
+        self.closing = True
+        if self.quote_process is not None:
+            self.quote_process.send_signal(signal.SIGINT)
+        if self.child is None:
+            self.window.destroy()
+        else:
+            self.stop()
+        return True
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("png", nargs="?", type=Path)
+    parser.add_argument("--cli", type=Path, default=DEFAULT_CLI)
+    options = parser.parse_args()
+    started, _ = Gtk.init_check()
+    if not started:
+        parser.exit(1, "companion: open this command in your graphical desktop session\n")
+    provider = Gtk.CssProvider()
+    provider.load_from_data(STYLE.encode())
+    Gtk.StyleContext.add_provider_for_screen(Gdk.Screen.get_default(), provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+    companion = Companion(options.cli.resolve())
+    companion.window.show_all()
+    if options.png is not None:
+        companion.analyze_file(options.png.resolve())
+    for interrupt in (signal.SIGINT, signal.SIGTERM):
+        GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, interrupt, companion.close)
+    Gtk.main()
+
+
+if __name__ == "__main__":
+    main()

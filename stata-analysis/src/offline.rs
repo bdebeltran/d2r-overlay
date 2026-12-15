@@ -1,10 +1,10 @@
 use crate::{D2Item, TooltipText, read_tooltip, site};
 use image::DynamicImage;
 use ort::session::Session;
-use reader::{Bbox, Model};
 use reader::detect::{detect_tooltip_onnx, widen_to_text};
 use reader::lines::reading_crop;
 use reader::ocr::LineReader;
+use reader::{Bbox, Model};
 use serde::Serialize;
 use std::error::Error;
 use std::path::Path;
@@ -32,6 +32,7 @@ pub struct Analysis {
     pub bbox: Option<Bbox>,
     pub lines: Vec<String>,
     pub item: Option<D2Item>,
+    pub template_id: Option<u32>,
     pub timings: Timings,
 }
 
@@ -71,6 +72,7 @@ impl Analyzer {
                 bbox: None,
                 lines: Vec::new(),
                 item: None,
+                template_id: None,
                 timings,
             });
         };
@@ -84,13 +86,18 @@ impl Analyzer {
 
         let started = Instant::now();
         let tooltip = TooltipText::new(&read);
-        let (outcome, lines, item) = if tooltip.is_orb_label() {
-            (Outcome::NonItemLabel, tooltip.lines().to_vec(), None)
+        let (outcome, lines, item, template_id) = if tooltip.is_orb_label() {
+            (Outcome::NonItemLabel, tooltip.lines().to_vec(), None, None)
         } else {
             let identified = tooltip.identify();
             match identified.item {
-                Ok(item) => (Outcome::Item, identified.lines, Some(item)),
-                Err(_) => (Outcome::UnreadableText, identified.lines, None),
+                Ok(item) => (
+                    Outcome::Item,
+                    identified.lines,
+                    Some(item),
+                    identified.known.and_then(|known| known.id),
+                ),
+                Err(_) => (Outcome::UnreadableText, identified.lines, None, None),
             }
         };
         timings.identification_ms = Some(elapsed_ms(started));
@@ -99,6 +106,7 @@ impl Analyzer {
             bbox: Some(bbox),
             lines,
             item,
+            template_id,
             timings,
         })
     }

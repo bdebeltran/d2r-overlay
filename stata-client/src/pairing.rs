@@ -1,4 +1,4 @@
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use serde::Deserialize;
 
@@ -23,7 +23,7 @@ pub struct Code {
 impl std::fmt::Debug for Code {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Code")
-            .field("code", &self.code)
+            .field("code", &"<set>")
             .field("expires_at", &self.expires_at)
             .field("id", &self.id)
             .field("poll_secret", &"<set>")
@@ -76,6 +76,7 @@ pub struct Pairing {
 
 impl Pairing {
     pub fn new(site: Site) -> Result<Pairing, String> {
+        let site = Site::parse(&site.url)?;
         let http = crate::http_client(&site.url)
             .timeout(TIMEOUT)
             .build()
@@ -135,23 +136,25 @@ impl Pairing {
     }
 
     pub async fn wait_for_approval(&self, code: &Code) -> Result<String, Ended> {
-        let ends = Instant::now() + self.code_life + self.grace;
-        let mut wait = Wait::new(self.first_wait);
-        loop {
-            tokio::time::sleep(self.poll_every).await;
-            match self.poll(code).await {
-                Poll::Pending => wait.reset(),
-                Poll::Token(token) => return Ok(token),
-                Poll::Gone(ended) => return Err(ended),
-                Poll::Retry(_) if Instant::now() >= ends => return Err(Ended::Expired),
-                Poll::Retry(why) => {
-                    let for_ = wait.next();
-                    let why = crate::printable(&why);
-                    println!("[Stata] Pairing: {why}, asking again in {} s", for_.as_secs());
-                    tokio::time::sleep(for_).await;
+        tokio::time::timeout(self.code_life + self.grace, async {
+            let mut wait = Wait::new(self.first_wait);
+            loop {
+                tokio::time::sleep(self.poll_every).await;
+                match self.poll(code).await {
+                    Poll::Pending => wait.reset(),
+                    Poll::Token(token) => return Ok(token),
+                    Poll::Gone(ended) => return Err(ended),
+                    Poll::Retry(why) => {
+                        let for_ = wait.next();
+                        let why = crate::printable(&why);
+                        eprintln!("[Stata] Pairing: {why}, asking again in {} s", for_.as_secs());
+                        tokio::time::sleep(for_).await;
+                    }
                 }
             }
-        }
+        })
+        .await
+        .unwrap_or(Err(Ended::Expired))
     }
 }
 

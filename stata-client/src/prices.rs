@@ -16,7 +16,7 @@ pub struct Economy {
     pub game: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PriceItem {
     pub template_id: Option<u32>,
     pub catalog_id: Option<String>,
@@ -28,13 +28,13 @@ pub struct PriceItem {
     pub ethereal: bool,
     pub unidentified: bool,
     pub sockets: u32,
-    #[serde(skip)]
+    #[serde(default, skip_serializing)]
     pub socketed: Option<Vec<String>>,
-    #[serde(skip)]
+    #[serde(default, skip_serializing)]
     pub socketed_rolls: Option<Vec<Option<SocketedRolls>>>,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct SocketedRolls {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub element: Option<String>,
@@ -52,29 +52,35 @@ impl SocketedRolls {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PriceRequest {
     pub economy: Economy,
     #[serde(serialize_with = "item_with_fillers")]
     pub item: PriceItem,
 }
 
+#[derive(Serialize)]
+struct WirePriceItem<'a> {
+    #[serde(flatten)]
+    item: &'a PriceItem,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    socketed: Option<&'a Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    socketed_rolls: Option<&'a Vec<Option<SocketedRolls>>>,
+}
+
+impl PriceItem {
+    pub fn with_fillers(&self) -> impl Serialize + '_ {
+        WirePriceItem {
+            item: self,
+            socketed: self.socketed.as_ref(),
+            socketed_rolls: self.socketed_rolls.as_ref(),
+        }
+    }
+}
+
 fn item_with_fillers<S: serde::Serializer>(item: &PriceItem, serializer: S) -> Result<S::Ok, S::Error> {
-    #[derive(Serialize)]
-    struct Asked<'a> {
-        #[serde(flatten)]
-        item: &'a PriceItem,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        socketed: Option<&'a Vec<String>>,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        socketed_rolls: Option<&'a Vec<Option<SocketedRolls>>>,
-    }
-    Asked {
-        item,
-        socketed: item.socketed.as_ref(),
-        socketed_rolls: item.socketed_rolls.as_ref(),
-    }
-    .serialize(serializer)
+    item.with_fillers().serialize(serializer)
 }
 
 impl PriceRequest {
@@ -288,6 +294,16 @@ struct ModelJson {
     filled: Option<serde_json::Value>,
 }
 
+/// Request a single price without opening a listing queue or background workers.
+pub async fn quote(config: &Config, request: &PriceRequest) -> Result<PriceReply, String> {
+    let site = crate::Site::parse(&config.url)?;
+    let config = site.with_token(config.token.clone());
+    let http = crate::http_client(&config.url)
+        .build()
+        .map_err(|error| format!("HTTP client: {error}"))?;
+    Ok(ask(&http, &config, request).await)
+}
+
 pub(crate) async fn ask(
     http: &reqwest::Client,
     config: &Config,
@@ -369,4 +385,33 @@ fn parse(body: &[u8]) -> Result<Prices, String> {
         as_of: answer.as_of,
         model,
     })
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn quote_request_preserves_socketed_rolls_through_json() {
+        let request = serde_json::json!({
+            "economy": {"mode": "softcore", "ladder": false, "game": "rotw"},
+            "item": {
+                "template_id": 1,
+                "catalog_id": "unique:fixture",
+                "name": "Fixture",
+                "rarity": "Unique",
+                "base": "Cap",
+                "stats": ["+10 to Life"],
+                "defense": 5,
+                "ethereal": false,
+                "unidentified": false,
+                "sockets": 1,
+                "socketed": ["unique-jewel:fixture"],
+                "socketed_rolls": [{"element": "fire", "skill_damage": 5}],
+            },
+        });
+        let payload: PriceRequest = serde_json::from_value(request.clone()).unwrap();
+        assert_eq!(serde_json::to_value(payload).unwrap(), request);
+    }
 }

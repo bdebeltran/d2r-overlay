@@ -6,7 +6,9 @@ license = "AGPL-3.0-only"
 description = "The overlay's client for stata.gg: sends an item (POST /api/v1/items) with a queue on disk for failed sends, pairs, asks prices, fetches looks, polls terror zones, asks for the web login link, and seals the token"
 
 [dependencies]
-reqwest = { version = "0.12", default-features = false, features = ["multipart"] }
+reqwest = { version = "0.12", default-features = false, features = [
+    "multipart", "native-tls-alpn", "http2", "charset", "system-proxy",
+] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 tokio = { version = "1", features = ["macros", "rt", "sync", "time"] }
@@ -15,11 +17,4 @@ chrono = "0.4"
 webp = { version = "0.3", default-features = false }
 
 [target.'cfg(windows)'.dependencies]
-reqwest = { version = "0.12", default-features = false, features = [
-    "multipart",
-    "native-tls-alpn",
-    "http2",
-    "charset",
-    "system-proxy",
-] }
 windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Security_Cryptography"] }

@@ -2,7 +2,7 @@
 """Exercise one user-selected COSMIC ScreenCast source without saving frames."""
 
 import argparse
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 import json
 import os
 from pathlib import Path
@@ -10,6 +10,8 @@ import subprocess
 import sys
 import time
 import uuid
+
+from capture_control import Receiver, send_trigger
 
 import gi
 
@@ -190,11 +192,65 @@ def capture_png(pipeline, check, timeout):
         gate.set_property("drop", True)
 
 
+def analyze(pipeline, check, args, sequence):
+    png = capture_png(pipeline, check, args.frame_timeout)
+    result = subprocess.run(
+        [str(args.cli), "analyze", "-"], input=png,
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=30,
+    )
+    check()
+    if result.returncode:
+        raise RuntimeError(result.stderr.decode(errors="replace").strip())
+    print(json.dumps({"capture": sequence, "analysis": json.loads(result.stdout)}), flush=True)
+
+
+def emit_event(args, event, **fields):
+    if args.events:
+        print(json.dumps({"event": event, **fields}), flush=True)
+
+
+def capture_loop(pipeline, check, args, receiver):
+    if receiver is None:
+        print(
+            f"Sharing started. Hover over an item. First capture in {args.delay:g}s.",
+            file=sys.stderr, flush=True,
+        )
+        next_capture = time.monotonic() + args.delay
+        for sequence in range(1, args.count + 1):
+            wait_until(next_capture, check)
+            analyze(pipeline, check, args, sequence)
+            if sequence < args.count:
+                print(f"Next capture in {args.interval:g}s.", file=sys.stderr, flush=True)
+            next_capture = time.monotonic() + args.interval
+        return
+
+    receiver.arm()
+    emit_event(args, "armed", source=args.source)
+    print("Capture armed. Trigger a frame from your shortcut. Ctrl+C stops sharing.",
+          file=sys.stderr, flush=True)
+    sequence = 0
+    while args.count is None or sequence < args.count:
+        check()
+        if not receiver.take():
+            time.sleep(0.025)
+            continue
+        sequence += 1
+        emit_event(args, "capturing", capture=sequence)
+        try:
+            analyze(pipeline, check, args, sequence)
+        except TimeoutError as error:
+            emit_event(args, "capture_error", capture=sequence, message=str(error))
+            print(f"Capture {sequence}: {error}", file=sys.stderr, flush=True)
+        finally:
+            receiver.complete()
+
+
 def run(args):
     if not args.cli.is_file():
         raise RuntimeError(f"{args.cli} is missing. Build it with cargo build --locked -p stata-cli")
     Gst.init(None)
-    with Portal() as portal:
+    control = Receiver().listen() if args.mode == "listen" else nullcontext()
+    with control as receiver, Portal() as portal:
         print(f"Choose the D2R {args.source} in the COSMIC source picker.", file=sys.stderr, flush=True)
         node, fd = portal.open(args.source)
         try:
@@ -204,44 +260,34 @@ def run(args):
                     portal.check_open()
                     check_pipeline(pipeline)
 
-                print(
-                    f"Sharing started. Hover over an item. First capture in {args.delay:g}s.",
-                    file=sys.stderr, flush=True,
-                )
-                next_capture = time.monotonic() + args.delay
-                for sequence in range(1, args.count + 1):
-                    wait_until(next_capture, check)
-                    png = capture_png(pipeline, check, args.frame_timeout)
-                    result = subprocess.run(
-                        [str(args.cli), "analyze", "-"], input=png,
-                        stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=30,
-                    )
-                    portal.check_open()
-                    if result.returncode:
-                        raise RuntimeError(result.stderr.decode(errors="replace").strip())
-                    print(json.dumps({"capture": sequence, "analysis": json.loads(result.stdout)}), flush=True)
-                    if sequence < args.count:
-                        print(f"Next capture in {args.interval:g}s.", file=sys.stderr, flush=True)
-                    next_capture = time.monotonic() + args.interval
+                capture_loop(pipeline, check, args, receiver)
         finally:
             os.close(fd)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("mode", nargs="?", choices=("timed", "listen", "trigger"), default="timed")
+    parser.add_argument("--events", action="store_true", help="emit listen-mode state as JSON")
     parser.add_argument("--source", choices=("monitor", "window"), default="monitor")
     parser.add_argument("--delay", type=float, default=8)
-    parser.add_argument("--count", type=int, default=1)
+    parser.add_argument("--count", type=int, help="maximum capture attempts (default: one in timed mode)")
     parser.add_argument("--interval", type=float, default=5)
     parser.add_argument("--frame-timeout", type=float, default=5)
     parser.add_argument("--cli", type=Path, default=Path(__file__).resolve().parents[1] / "target/debug/stata-cli")
     args = parser.parse_args()
     args.cli = args.cli.resolve()
-    if not 1 <= args.count <= 20 or not all(
+    if args.count is None and args.mode == "timed":
+        args.count = 1
+    if (args.count is not None and not 1 <= args.count <= 20) or not all(
         0 < value <= 60 for value in (args.delay, args.interval, args.frame_timeout)
     ):
         parser.error("count must be 1–20 and delay, interval and frame timeout must be in (0, 60]")
     try:
+        if args.mode == "trigger":
+            status = send_trigger()
+            print(status, file=sys.stderr)
+            return 0 if status == "accepted" else 1
         run(args)
     except KeyboardInterrupt:
         return 130

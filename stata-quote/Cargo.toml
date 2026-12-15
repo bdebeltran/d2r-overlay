@@ -1,0 +1,11 @@
+[package]
+name = "stata-quote"
+version = "0.1.0"
+edition = "2024"
+license = "AGPL-3.0-only"
+
+[dependencies]
+regex = "1.13.1"
+stata-analysis = { path = "../stata-analysis" }
+stata-catalog = { path = "../stata-catalog" }
+stata-client = { path = "../stata-client" }

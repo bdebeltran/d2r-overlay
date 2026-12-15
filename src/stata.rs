@@ -232,41 +232,8 @@ fn catalog_parse(site: &Site, item: &D2Item) -> Map<String, Value> {
     parse
 }
 
-const JEWEL_BASE: &str = "base:jew";
-
-pub fn socketed_ids(item: &D2Item) -> Option<Vec<String>> {
-    let filler = item.filler.as_ref()?;
-    let Some(filled) = &filler.filled else {
-        return Some(Vec::new());
-    };
-    let named = &filled.socketables;
-    if named.is_empty() || named.len() > filler.sockets as usize {
-        return None;
-    }
-    (named.iter())
-        .map(|s| match s.kind {
-            Kind::Jewel => Some(JEWEL_BASE.to_string()),
-            _ => s.catalog_id.clone(),
-        })
-        .collect()
-}
-
-pub fn facet_attributes(item: &D2Item, facet: &Socketable) -> BTreeMap<String, String> {
-    let filled = item.filler.as_ref().and_then(|f| f.filled.as_ref());
-    let (Some(site), Some(filled), Some(id), Kind::Facet) = (site::get(), filled, facet.catalog_id.as_deref(), facet.kind)
-    else {
-        return BTreeMap::new();
-    };
-    let added = (filled.added.iter())
-        .filter(|a| a.by == facet.name && a.own_range.is_none())
-        .map(|a| a.line);
-    let lines: Vec<String> = (facet.lines.iter().copied().chain(added))
-        .filter_map(|i| item.stats.get(i).map(|s| normalize(s)))
-        .collect();
-    let matches = site.matcher.match_lines(&lines);
-    let templates: Vec<&str> = matches.iter().filter_map(|m| m.template.as_deref()).collect();
-    site.attributes(Some(id), None, None, &templates)
-}
+use stata_quote::JEWEL_BASE;
+pub use stata_quote::{facet_attributes, socketed_ids};
 
 #[derive(Clone, Default)]
 struct Marks {

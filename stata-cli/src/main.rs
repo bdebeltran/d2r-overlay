@@ -66,11 +66,16 @@ fn run() -> Result<(), Box<dyn Error>> {
     let mut analyzer = Analyzer::load(&assets)?;
     let initialization_ms = started.elapsed().as_secs_f64() * 1_000.0;
     let result = analyzer.analyze(&image)?;
+    let price_item = result
+        .item
+        .as_ref()
+        .and_then(|item| stata_quote::item_block(item, result.template_id, &result.lines));
     let document = serde_json::json!({
         "outcome": result.outcome,
         "bbox": result.bbox,
         "lines": result.lines,
         "item": result.item,
+        "price_item": price_item.as_ref().map(|item| item.with_fillers()),
         "timings": {
             "initialization_ms": initialization_ms,
             "detection_ms": result.timings.detection_ms,
