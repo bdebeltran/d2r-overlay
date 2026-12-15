@@ -173,7 +173,7 @@ fn name_boxes(
 ) -> Option<(usize, Vec<LineBox>)> {
     let snapped = |line: &ReadLine| snap_split(&line.text).swap_remove(0);
     let first = (read.iter())
-        .position(|line| !line.text.is_empty() && !snapped(line).starts_with("SELL VALUE: "))?;
+        .position(|line| !line.text.is_empty() && !is_price_line(&snapped(line)))?;
     let fixed = is_fixed_line(&snapped(&read[first]));
     if !fixed && (read[first].color != Some(TextColor::Neutral) || names_base(&read[first].text, bases)) {
         return None;
@@ -217,7 +217,7 @@ pub fn gray_base_boxes(
 ) -> Option<(usize, Vec<LineBox>)> {
     let snapped = |line: &ReadLine| snap_split(&line.text).swap_remove(0);
     let first = (read.iter())
-        .position(|line| !line.text.is_empty() && !snapped(line).starts_with("SELL VALUE: "))?;
+        .position(|line| !line.text.is_empty() && !is_price_line(&snapped(line)))?;
     if matches!(read[first].color, None | Some(TextColor::Neutral)) {
         return None;
     }
@@ -576,6 +576,11 @@ pub fn fixed_lines() -> &'static [Regex; 5] {
 
 pub fn is_fixed_line(line: &str) -> bool {
     fixed_lines().iter().any(|re| re.is_match(line)) || stash_hints().is_match(line)
+}
+
+/// Vendor pricing is tooltip metadata, even when OCR only finds this line.
+pub fn is_price_line(line: &str) -> bool {
+    line.starts_with("SELL VALUE:") || line.starts_with("COST:")
 }
 
 pub fn stash_hints() -> &'static Regex {

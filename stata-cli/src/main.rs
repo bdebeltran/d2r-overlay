@@ -1,12 +1,12 @@
 use image::{ImageFormat, io::Reader};
 use stata_analysis::Analyzer;
 use std::error::Error;
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Instant;
 
-const USAGE: &str = "Usage: stata-cli analyze <screenshot.png> [--assets <directory>]";
+const USAGE: &str = "Usage: stata-cli analyze <screenshot.png | -> [--assets <directory>]";
 
 fn main() -> ExitCode {
     match run() {
@@ -44,12 +44,23 @@ fn run() -> Result<(), Box<dyn Error>> {
         return Err(USAGE.into());
     }
 
-    let mut decoder =
-        Reader::open(&input).map_err(|error| format!("open {}: {error}", input.display()))?;
-    decoder.set_format(ImageFormat::Png);
-    let image = decoder
-        .decode()
-        .map_err(|error| format!("decode PNG {}: {error}", input.display()))?;
+    let image = if input.as_os_str() == "-" {
+        const MAX_PNG_BYTES: u64 = 64 * 1024 * 1024;
+        let mut png = Vec::new();
+        io::stdin().take(MAX_PNG_BYTES + 1).read_to_end(&mut png)?;
+        if png.len() as u64 > MAX_PNG_BYTES {
+            return Err("PNG from standard input exceeds 64 MiB".into());
+        }
+        image::load_from_memory_with_format(&png, ImageFormat::Png)
+            .map_err(|error| format!("decode PNG from standard input: {error}"))?
+    } else {
+        let mut decoder =
+            Reader::open(&input).map_err(|error| format!("open {}: {error}", input.display()))?;
+        decoder.set_format(ImageFormat::Png);
+        decoder
+            .decode()
+            .map_err(|error| format!("decode PNG {}: {error}", input.display()))?
+    };
 
     let started = Instant::now();
     let mut analyzer = Analyzer::load(&assets)?;

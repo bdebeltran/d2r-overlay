@@ -1,7 +1,7 @@
 use crate::{D2Item, TooltipText, read_tooltip, site};
 use image::DynamicImage;
 use ort::session::Session;
-use reader::Bbox;
+use reader::{Bbox, Model};
 use reader::detect::{detect_tooltip_onnx, widen_to_text};
 use reader::lines::reading_crop;
 use reader::ocr::LineReader;
@@ -58,13 +58,9 @@ impl Analyzer {
     }
 
     pub fn analyze(&mut self, image: &DynamicImage) -> Result<Analysis, Box<dyn Error>> {
-        if image.width() == 0 || image.height() == 0 {
-            return Err("analysis requires a nonempty frame".into());
-        }
         let started = Instant::now();
-        let bbox = detect_tooltip_onnx(&mut self.detector, image)
-            .map_err(|error| format!("tooltip detection: {error}"))?
-            .map(|bbox| widen_to_text(image, bbox));
+        let bbox = locate_sdr_tooltip(&mut self.detector, image)
+            .map_err(|error| format!("tooltip detection: {error}"))?;
         let mut timings = Timings {
             detection_ms: elapsed_ms(started),
             ..Timings::default()
@@ -106,6 +102,17 @@ impl Analyzer {
             timings,
         })
     }
+}
+
+/// Find and expand the tooltip box in physical pixels of an SDR frame.
+pub fn locate_sdr_tooltip(
+    detector: &mut dyn Model,
+    image: &DynamicImage,
+) -> Result<Option<Bbox>, Box<dyn Error>> {
+    if image.width() == 0 || image.height() == 0 {
+        return Err("analysis requires a nonempty frame".into());
+    }
+    Ok(detect_tooltip_onnx(detector, image)?.map(|bbox| widen_to_text(image, bbox)))
 }
 
 fn elapsed_ms(started: Instant) -> f64 {

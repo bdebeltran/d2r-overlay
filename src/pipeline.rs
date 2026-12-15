@@ -2,11 +2,11 @@ use crate::ocr::{LineReader, ReadLine};
 use image::{DynamicImage, RgbaImage};
 use ort::session::Session;
 pub use reader::Bbox;
-use reader::detect::{detect_tooltip_onnx, widen_to_text, widen_to_text_on};
+use reader::detect::{detect_tooltip_onnx, widen_to_text_on};
 pub use reader::lines::TextColor;
 pub(crate) use reader::lines::reading_crop;
 use reader::lines::reading_jpeg;
-use stata_analysis::{TooltipText, read_tooltip};
+use stata_analysis::{TooltipText, locate_sdr_tooltip, read_tooltip};
 pub use stata_analysis::{D2Item, local_unknown_item};
 use std::error::Error;
 
@@ -24,18 +24,24 @@ struct Located {
 fn locate_tooltip(session: &mut Session, shot: crate::capture::Shot) -> Result<Located, Box<dyn Error>> {
     let crate::capture::Shot { screen, hdr, .. } = shot;
     let mut screen = DynamicImage::ImageRgba8(screen);
-    let detected = match &hdr {
-        Some(hdr) => detect_tooltip_onnx(session, &DynamicImage::ImageRgba8(hdr.detector_screen()))?,
-        None => detect_tooltip_onnx(session, &screen)?,
-    };
-    let (Some(detected), Some(mut hdr)) = (detected, hdr) else {
+    let Some(mut hdr) = hdr else {
         return Ok(Located {
-            tooltip: detected.map(|detected| widen_to_text(&screen, detected)),
+            tooltip: locate_sdr_tooltip(session, &screen)?,
             screen,
             reader: None,
             white: None,
         });
     };
+    let detector_screen = DynamicImage::ImageRgba8(hdr.detector_screen());
+    let Some(detected) = detect_tooltip_onnx(session, &detector_screen)? else {
+        return Ok(Located {
+            tooltip: None,
+            screen,
+            reader: None,
+            white: None,
+        });
+    };
+    drop(detector_screen);
     if let Some(again) = hdr.measure_white(detected) {
         screen = DynamicImage::ImageRgba8(again);
     }

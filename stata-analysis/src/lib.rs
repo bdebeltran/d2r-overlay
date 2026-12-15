@@ -6,12 +6,12 @@ pub mod stat_text;
 pub mod wiki;
 
 mod offline;
-pub use offline::{Analysis, Analyzer, Outcome, Timings};
+pub use offline::{Analysis, Analyzer, Outcome, Timings, locate_sdr_tooltip};
 
 use crate::catalog::{KnownItem, OnItem, StatRoll};
 use image::RgbaImage;
 use reader::lexicon;
-use reader::lines::{Bases, TextColor, fixed_lines, is_fixed_line, snap_split, stash_hints};
+use reader::lines::{Bases, TextColor, fixed_lines, is_fixed_line, is_price_line, snap_split, stash_hints};
 use reader::ocr::{LineReader, ReadLine};
 use regex::Regex;
 use std::error::Error;
@@ -65,7 +65,7 @@ fn read_name_colors(read: &[ReadLine]) -> Option<NameColors> {
     colors_of_top_lines(
         (read.iter())
             .filter(|line| !line.text.is_empty())
-            .skip_while(|line| snap_split(&line.text)[0].starts_with("SELL VALUE: "))
+            .skip_while(|line| is_price_line(&snap_split(&line.text)[0]))
             .take(4)
             .map(|line| line.color)
             .collect(),
@@ -171,7 +171,7 @@ fn local_item(known: &KnownItem, lines: &[String]) -> D2Item {
         .collect();
     let recipe = format!("'{}'", known.runes.concat().to_uppercase());
     let is_header = |line: &String| {
-        line.starts_with("SELL VALUE: ") || header.contains(line) || *line == recipe
+        is_price_line(line) || header.contains(line) || *line == recipe
     };
 
     let mut item = D2Item {
@@ -372,7 +372,7 @@ fn base_in(name: &str) -> Option<NamedBase> {
 pub fn local_unknown_item(rarity: Option<&str>, lines: &[String]) -> Option<D2Item> {
     let top: Vec<&String> = lines
         .iter()
-        .filter(|l| !l.starts_with("SELL VALUE: "))
+        .filter(|l| !is_price_line(l))
         .take_while(|l| !is_fixed_line(l))
         .take(2)
         .collect();
@@ -413,7 +413,7 @@ pub fn local_unknown_item(rarity: Option<&str>, lines: &[String]) -> Option<D2It
         filler: None,
     };
     let is_header =
-        |line: &String| line.starts_with("SELL VALUE: ") || line == name || base_line == Some(line);
+        |line: &String| is_price_line(line) || line == name || base_line == Some(line);
     read_lines(&mut item, lines, is_header, false);
     item.base_tier = base_tier(item.base_item.as_deref());
 
@@ -477,7 +477,7 @@ fn unknown_item(rarity: Option<&str>, lines: &[String]) -> Result<D2Item, &'stat
         return read.ok_or(NO_NAME);
     };
     let at = (lines.iter())
-        .position(|l| !l.starts_with("SELL VALUE: "))
+        .position(|l| !is_price_line(l))
         .unwrap_or(lines.len());
     let misread = read.is_some().then(|| &lines[at]);
     let named = |name: &str| {
@@ -689,7 +689,7 @@ impl Snapped {
 fn own_lines(read: &[ReadLine]) -> &[ReadLine] {
     let mut lines = (read.iter().enumerate())
         .filter(|(_, line)| !line.text.is_empty())
-        .skip_while(|(_, line)| snap_split(&line.text)[0].starts_with("SELL VALUE: "))
+        .skip_while(|(_, line)| is_price_line(&snap_split(&line.text)[0]))
         .peekable();
     let green = |line: &ReadLine| line.color == Some(TextColor::Green);
     if !lines.peek().is_some_and(|(_, name)| green(name)) {
@@ -821,6 +821,29 @@ mod tests {
         assert_eq!(item.required_level, Some(19));
         assert_eq!(item.stats.len(), 1);
         assert!(item.stats[0].to_uppercase().contains("5-30 FIRE DAMAGE"));
+    }
+
+    #[test]
+    fn vendor_cost_does_not_supply_the_item_name_or_color() {
+        let assets = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../data");
+        site::load_from(&assets).unwrap();
+        let lines = [
+            ("COST: 59008", Some(TextColor::Neutral)),
+            ("DREAD CROWN", Some(TextColor::Yellow)),
+            ("CAP", None),
+            ("DEFENSE: 5", None),
+        ]
+        .map(|(text, color)| ReadLine {
+            text: text.into(),
+            bbox: (0, 0, 1, 1),
+            color,
+        });
+
+        assert!(TooltipText::new(&lines[..1]).identify().item.is_err());
+        let item = TooltipText::new(&lines).identify().item.unwrap();
+        assert_eq!(item.name, "Dread Crown");
+        assert_eq!(item.rarity, "Rare");
+        assert_eq!(item.defense, Some(5));
     }
 
     #[test]

@@ -9,6 +9,10 @@ edition = "2024"
 license = "AGPL-3.0-only"
 
 [dependencies]
+reader = { path = "reader" }
+stata-analysis = { path = "stata-analysis" }
+
+[target.'cfg(windows)'.dependencies]
 rdev = "0.5.3"
 screenshots = "0.8.10"
 serde = { version = "1.0", features = ["derive"] }
@@ -39,9 +43,7 @@ windows = { version = "0.62", features = [
     "Win32_Devices_Display",
 ] }
 ort = "2.0.0-rc.12"
-reader = { path = "reader", features = ["ort"] }
 regex = "1.13.1"
-stata-analysis = { path = "stata-analysis" }
 stata-client = { path = "stata-client" }
 stata-catalog = { path = "stata-catalog" }
 pixel-match = { path = "pixel-match" }
