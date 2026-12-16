@@ -70,12 +70,19 @@ fn run() -> Result<(), Box<dyn Error>> {
         .item
         .as_ref()
         .and_then(|item| stata_quote::item_block(item, result.template_id, &result.lines));
+    let market_item = result.item.as_ref().and_then(|item| {
+        stata_quote::market_block(item, &result.lines).map(|block| stata_client::MarketItem {
+            item: block,
+            socketed: stata_quote::socketed_ids(item),
+        })
+    });
     let document = serde_json::json!({
         "outcome": result.outcome,
         "bbox": result.bbox,
         "lines": result.lines,
         "item": result.item,
         "price_item": price_item.as_ref().map(|item| item.with_fillers()),
+        "market_item": market_item,
         "timings": {
             "initialization_ms": initialization_ms,
             "detection_ms": result.timings.detection_ms,

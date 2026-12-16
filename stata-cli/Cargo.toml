@@ -9,3 +9,4 @@ image = { version = "0.24.9", default-features = false, features = ["png"] }
 serde_json = "1.0"
 stata-analysis = { path = "../stata-analysis" }
 stata-quote = { path = "../stata-quote" }
+stata-client = { path = "../stata-client" }

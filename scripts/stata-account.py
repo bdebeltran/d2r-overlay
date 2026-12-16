@@ -116,25 +116,25 @@ def pair(transport, credentials):
     print("Paired. Your credential is saved in the desktop keyring.")
 
 
-def get_quote(transport, credentials):
+def lookup(transport, credentials, command):
     token = credentials.lookup()
     if not token:
         print(json.dumps({"status": "signed_out"}))
         return
     request = json.loads(sys.stdin.read(65537))
     result = subprocess.run(
-        [transport, "quote", SITE],
+        [transport, command, SITE],
         input=json.dumps({"token": token, "request": request}), text=True,
         capture_output=True, timeout=12,
     )
     if result.returncode:
-        raise RuntimeError("The price request could not be completed.")
+        raise RuntimeError("The Stata.gg lookup could not be completed.")
     print(json.dumps(json.loads(result.stdout)))
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=("status", "pair", "sign-out", "quote"))
+    parser.add_argument("command", choices=("status", "pair", "sign-out", "quote", "market"))
     parser.add_argument("--transport", type=Path, default=TRANSPORT)
     args = parser.parse_args()
     transport = args.transport.resolve()
@@ -150,8 +150,8 @@ def main():
                         "cargo build --locked -p stata-client --bin stata-account-transport"
                     )
                 pair(transport, credentials)
-            elif args.command == "quote":
-                get_quote(transport, credentials)
+            elif args.command in {"quote", "market"}:
+                lookup(transport, credentials, args.command)
             else:
                 token = credentials.lookup()
                 if not token:

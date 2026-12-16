@@ -16,7 +16,7 @@ pub use client::{Outcome, Revoked, StataClient, StataHandle, WebLogin, revoke};
 pub use crop::{MAX_CROP_BYTES, encode_crop};
 pub use currencies::{CurrenciesReply, CurrencyList};
 pub use looks::{Art, BaseLooks, Looks};
-pub use market::{CurrencyPart, Market, MarketItem, MarketReply, MarketRequest};
+pub use market::{CurrencyPart, Market, MarketItem, MarketReply, MarketRequest, search};
 pub use prices::{
     Economy, FilledPrice, ModelAnswer, PriceItem, PriceReply, PriceRequest, PriceScale, Prices, RunePrice, ScaleAnchor,
     SocketedRolls, quote,

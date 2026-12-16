@@ -129,6 +129,35 @@ def button(text, action):
     return widget
 
 
+def currency_name(identifier):
+    return identifier.rsplit(":", 1)[-1].removeprefix("rune-").removeprefix("gem-").replace("-", " ").title()
+
+
+def currency_parts(parts):
+    return " + ".join(f"{part['qty']:g} {currency_name(part['currency'])}" for part in parts)
+
+
+def market_row(row, sold):
+    paid = row.get("paid") if sold else None
+    listed = " or ".join(currency_parts(parts) for parts in row["prices"])
+    if paid:
+        value = f"Paid {currency_parts(paid)}"
+    elif listed:
+        value = f"Listed at {listed} · paid price unavailable" if sold else listed
+    else:
+        value = "Paid price unavailable" if sold else "Make an offer"
+    if row["quantity"] > 1:
+        if row["price_unit"] == "each" and listed and not paid:
+            value += f" each · {row['quantity']} items"
+        else:
+            value += f" · {row['quantity']} items"
+    date = row.get("sold_at" if sold else "listed_at")
+    if date:
+        value += f" · {date.split('T', 1)[0]}"
+    modifiers = row.get("lines", []) + row.get("others", [])
+    return value + ("\n" + " · ".join(modifiers) if modifiers else "")
+
+
 class Companion:
     def __init__(self, cli):
         self.cli = cli
@@ -138,9 +167,11 @@ class Companion:
         self.closing = False
         self.got_result = False
         self.price_item = None
-        self.quote_generation = 0
-        self.quote_process = None
-        self.quote_blocked_until = 0
+        self.market_item = None
+        self.market_results = None
+        self.lookup_generation = 0
+        self.lookup_process = None
+        self.lookup_blocked_until = {}
 
         self.window = Gtk.Window(title="Stata.gg Companion")
         self.window.set_default_size(540, 630)
@@ -180,8 +211,8 @@ class Companion:
         self.economy.get_accessible().set_name("Pricing realm")
         self.economy.connect("changed", self.realm_changed)
         self.price_controls.pack_start(self.economy, False, False, 0)
-        self.quote_button = button("_Check price", self.check_price)
-        self.price_controls.pack_start(self.quote_button, False, False, 0)
+        self.lookup_button = button("_Check price", self.lookup)
+        self.price_controls.pack_start(self.lookup_button, False, False, 0)
         body.pack_start(self.price_controls, False, False, 0)
         self.price_status = label("", "status")
         body.pack_start(self.price_status, False, False, 0)
@@ -206,6 +237,7 @@ class Companion:
 
     def message(self, title):
         self.price_item = None
+        self.market_item = None
         self.realm_changed()
         self.clear()
         self.result.pack_start(label(title, "heading"), False, False, 0)
@@ -315,6 +347,7 @@ class Companion:
                 modifiers.pack_start(row, False, False, 0)
 
         self.price_item = analysis.get("price_item")
+        self.market_item = analysis.get("market_item")
         self.realm_changed()
         self.got_result = True
         status = "Sharing is active. Press your shortcut to capture again." if self.mode == "live" else "Screenshot analyzed locally."
@@ -322,57 +355,66 @@ class Companion:
         self.result.show_all()
 
     def realm_changed(self, *_):
-        self.quote_generation += 1
+        self.clear_market()
+        self.lookup_generation += 1
         self.price_status.set_text("")
-        self.update_quote_button()
+        self.update_lookup_button()
 
-    def update_quote_button(self):
-        self.quote_button.set_sensitive(
-            self.price_item is not None and self.economy.get_active_id() in ECONOMIES
-            and self.quote_process is None and not self.closing
+    def update_lookup_button(self):
+        self.lookup_button.set_label("_Check price" if self.price_item or not self.market_item else "Search _market")
+        self.lookup_button.set_sensitive(
+            (self.price_item is not None or self.market_item is not None)
+            and self.economy.get_active_id() in ECONOMIES
+            and self.lookup_process is None and not self.closing
         )
 
-    def check_price(self, *_):
+    def lookup(self, *_):
         realm = self.economy.get_active_id()
-        if self.price_item is None or realm not in ECONOMIES or self.quote_process is not None:
+        item = self.price_item if self.price_item is not None else self.market_item
+        if item is None or realm not in ECONOMIES or self.lookup_process is not None:
             return
-        remaining = self.quote_blocked_until - time.monotonic()
+        command = "quote" if self.price_item is not None else "market"
+        remaining = self.lookup_blocked_until.get(command, 0) - time.monotonic()
         if remaining > 0:
             self.price_status.set_text(f"Rate limited. Try again in {int(remaining) + 1} seconds.")
             return
         _, mode, ladder = ECONOMIES[realm]
-        request = {"economy": {"mode": mode, "ladder": ladder, "game": "rotw"}, "item": self.price_item}
+        request = {"economy": {"mode": mode, "ladder": ladder, "game": "rotw"}, "item": item}
+        self.clear_market()
         try:
-            self.quote_process = Gio.Subprocess.new(
-                [sys.executable, "-B", str(SCRIPTS / "stata-account.py"), "quote"],
+            self.lookup_process = Gio.Subprocess.new(
+                [sys.executable, "-B", str(SCRIPTS / "stata-account.py"), command],
                 Gio.SubprocessFlags.STDIN_PIPE | Gio.SubprocessFlags.STDOUT_PIPE | Gio.SubprocessFlags.STDERR_PIPE,
             )
         except GLib.Error as error:
             self.price_status.set_text(error.message)
             return
-        self.price_status.set_text("Checking price with Stata.gg…")
-        self.update_quote_button()
-        self.quote_process.communicate_utf8_async(
-            json.dumps(request), None, self.price_finished, self.quote_generation
+        self.price_status.set_text(
+            "Checking price with Stata.gg…" if command == "quote" else "Searching the Stata.gg market…"
+        )
+        self.update_lookup_button()
+        self.lookup_process.communicate_utf8_async(
+            json.dumps(request), None, self.lookup_finished, (self.lookup_generation, command)
         )
 
-    def price_finished(self, process, result, generation):
-        self.quote_process = None
+    def lookup_finished(self, process, result, context):
+        generation, command = context
+        self.lookup_process = None
         if self.closing:
             return
-        self.update_quote_button()
+        self.update_lookup_button()
         try:
             _, output, errors = process.communicate_utf8_finish(result)
             if not process.get_successful():
-                if generation == self.quote_generation:
-                    self.price_status.set_text(errors.strip() or "Price lookup failed.")
+                if generation == self.lookup_generation:
+                    self.price_status.set_text(errors.strip() or "Stata.gg lookup failed.")
                 return
             quote = json.loads(output)
             status = quote["status"]
             if status == "throttled":
                 delay = max(1, quote["retry_after"])
-                self.quote_blocked_until = time.monotonic() + delay
-            if generation != self.quote_generation:
+                self.lookup_blocked_until[command] = time.monotonic() + delay
+            if generation != self.lookup_generation:
                 return
             if status == "priced":
                 basis = quote.get("basis")
@@ -381,6 +423,8 @@ class Companion:
                 if as_of:
                     detail += f" · {as_of}"
                 text = f"Estimate {quote['count']:g} {quote['rune']}{detail}"
+            elif status == "market":
+                text = self.render_market(quote["market"])
             elif status == "throttled":
                 text = f"Rate limited. Try again in {delay} seconds."
             else:
@@ -389,12 +433,44 @@ class Companion:
                     "unauthorized": "Pairing expired or was revoked. Sign out, then pair again.",
                     "no_estimate": "Stata.gg has no rune estimate for this item.",
                     "refused": "Stata.gg declined this price request.",
+                    "no_matches": "Stata.gg returned no market matches for this item and realm.",
                     "unavailable": "Stata.gg is unavailable. Local recognition is active.",
-                }.get(status, "Price lookup failed.")
+                }.get(status, "Stata.gg lookup failed.")
             self.price_status.set_text(text)
         except (GLib.Error, ValueError, KeyError, TypeError):
-            if generation == self.quote_generation:
-                self.price_status.set_text("Price lookup returned an invalid response.")
+            if generation == self.lookup_generation:
+                self.price_status.set_text("Stata.gg lookup returned an invalid response.")
+
+    def clear_market(self):
+        if self.market_results is not None:
+            self.market_results.destroy()
+            self.market_results = None
+
+    def render_market(self, market):
+        self.clear_market()
+        asks, sales = market["asks"], market["sales"]
+        kind = "Nearest comparable items" if market["nearest"] else "Market matches"
+        content = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=9, margin_bottom=10)
+        matched = (market.get("matched") or {}).get("text")
+        if matched:
+            content.pack_start(label(matched, "status"), False, False, 0)
+        for title, rows, sold in (("Asking prices", asks, False), ("Recent sales", sales, True)):
+            if not rows:
+                continue
+            heading = label(title, "status")
+            content.pack_start(heading, False, False, 0)
+            for row in rows:
+                text = market_row(row, sold)
+                content.pack_start(label(text, "modifier"), False, False, 0)
+        summary = market.get("summary")
+        if summary and market.get("unit") and not market["nearest"]:
+            median = f"Median {summary['median']:g} {currency_name(market['unit'])} · {summary['n']} sales"
+            content.pack_start(label(median, "status"), False, False, 0)
+        self.result.pack_start(content, False, False, 0)
+        self.result.reorder_child(content, 2)
+        self.market_results = content
+        content.show_all()
+        return f"{kind} · {len(asks)} asking · {len(sales)} sold"
 
     def stop(self, *_):
         if self.child is not None and not self.stopping:
@@ -423,8 +499,8 @@ class Companion:
 
     def close(self, *_):
         self.closing = True
-        if self.quote_process is not None:
-            self.quote_process.send_signal(signal.SIGINT)
+        if self.lookup_process is not None:
+            self.lookup_process.send_signal(signal.SIGINT)
         if self.child is None:
             self.window.destroy()
         else:

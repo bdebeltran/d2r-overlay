@@ -2,7 +2,8 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use stata_client::pairing::{Ended, Pairing};
 use stata_client::{
-    ModelAnswer, PUBLIC_SITE, PriceReply, PriceRequest, Revoked, Site, quote, revoke,
+    MarketReply, MarketRequest, ModelAnswer, PUBLIC_SITE, PriceReply, PriceRequest, Revoked, Site,
+    quote, revoke, search,
 };
 use std::error::Error;
 use std::io::{self, IsTerminal, Read, Write};
@@ -23,7 +24,9 @@ async fn main() -> ExitCode {
 
 async fn run() -> Result<(), Box<dyn Error>> {
     let mut args = std::env::args().skip(1);
-    let command = args.next().ok_or("expected pair, revoke or quote")?;
+    let command = args
+        .next()
+        .ok_or("expected pair, revoke, quote or market")?;
     let site = Site::parse(args.next().as_deref().unwrap_or(PUBLIC_SITE))?;
     if args.next().is_some() {
         return Err("unexpected transport arguments".into());
@@ -61,29 +64,57 @@ async fn run() -> Result<(), Box<dyn Error>> {
             emit(json!({"event": "revoked"}))?;
         }
         "quote" => {
-            if io::stdin().is_terminal() {
-                return Err("a quote requires an account request on standard input".into());
-            }
-            #[derive(Deserialize)]
-            struct QuoteInput {
-                token: String,
-                request: PriceRequest,
-            }
-            let mut input = Vec::new();
-            io::stdin().take(TOKEN_LIMIT + 1).read_to_end(&mut input)?;
-            if input.len() as u64 > TOKEN_LIMIT {
-                return Err("quote request exceeds the input limit".into());
-            }
-            let input: QuoteInput = serde_json::from_slice(&input)?;
-            if input.token.is_empty() {
-                return Err("quote requires a credential".into());
-            }
+            let input: LookupInput<PriceRequest> = read_lookup()?;
             let reply = quote(&site.with_token(input.token), &input.request).await?;
             emit(quote_response(reply))?;
         }
-        _ => return Err("expected pair, revoke or quote".into()),
+        "market" => {
+            let input: LookupInput<MarketRequest> = read_lookup()?;
+            let reply = search(&site.with_token(input.token), &input.request).await?;
+            emit(market_response(reply))?;
+        }
+        _ => return Err("expected pair, revoke, quote or market".into()),
     }
     Ok(())
+}
+
+#[derive(Deserialize)]
+struct LookupInput<T> {
+    token: String,
+    request: T,
+}
+
+fn read_lookup<T: serde::de::DeserializeOwned>() -> Result<LookupInput<T>, Box<dyn Error>> {
+    if io::stdin().is_terminal() {
+        return Err("a lookup requires an account request on standard input".into());
+    }
+    let mut bytes = Vec::new();
+    io::stdin().take(TOKEN_LIMIT + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > TOKEN_LIMIT {
+        return Err("lookup request exceeds the input limit".into());
+    }
+    let payload: LookupInput<T> = serde_json::from_slice(&bytes)?;
+    if payload.token.is_empty() {
+        return Err("lookup requires a credential".into());
+    }
+    Ok(payload)
+}
+
+fn market_response(reply: MarketReply) -> Value {
+    match reply {
+        MarketReply::Answer(market)
+            if market.asks.is_empty() && market.sales.is_empty() && market.summary.is_none() =>
+        {
+            json!({"status": "no_matches"})
+        }
+        MarketReply::Answer(market) => json!({"status": "market", "market": market}),
+        MarketReply::Unauthorized => json!({"status": "unauthorized"}),
+        MarketReply::Throttled(wait) => {
+            json!({"status": "throttled", "retry_after": wait.as_secs()})
+        }
+        MarketReply::Unavailable(_) => json!({"status": "unavailable"}),
+        MarketReply::Failed(_) => json!({"status": "failed"}),
+    }
 }
 
 fn quote_response(reply: PriceReply) -> Value {

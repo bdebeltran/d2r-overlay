@@ -12,13 +12,13 @@ pub(crate) const MARKET_TIMEOUT: Duration = Duration::from_secs(6);
 const MOST_ASKS: usize = 5;
 const MOST_SALES: usize = 10;
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MarketRequest {
     pub economy: Economy,
     pub item: MarketItem,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MarketItem {
     #[serde(flatten)]
     pub item: PriceItem,
@@ -32,7 +32,7 @@ impl MarketRequest {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 pub struct Market {
     pub unit: Option<String>,
     #[serde(default)]
@@ -49,7 +49,7 @@ pub struct Market {
     pub nearest: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 pub struct MarketAsk {
     #[serde(default)]
     pub url: Option<String>,
@@ -69,7 +69,7 @@ pub struct MarketAsk {
     pub lines: Vec<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 pub struct MarketSale {
     #[serde(default)]
     pub url: Option<String>,
@@ -94,14 +94,14 @@ pub struct MarketSale {
     pub others: Vec<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 pub struct Relisted {
     pub count: u32,
     #[serde(default)]
     pub oldest_listed_at: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 pub struct MarketSummary {
     pub n: u32,
     pub from: String,
@@ -115,21 +115,21 @@ pub struct MarketSummary {
     pub median_sale: Option<MedianSale>,
 }
 
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 pub struct MedianSale {
     pub paid: Vec<CurrencyPart>,
     #[serde(default = "one")]
     pub quantity: u32,
 }
 
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 pub struct Matched {
     #[serde(default)]
     pub margin: Option<f64>,
     pub text: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 pub struct CurrencyPart {
     pub currency: String,
     pub qty: f64,
@@ -150,6 +150,16 @@ pub enum MarketReply {
     Throttled(Duration),
     Unavailable(String),
     Failed(String),
+}
+
+/// Search comparable listings and sales without starting background workers.
+pub async fn search(config: &Config, request: &MarketRequest) -> Result<MarketReply, String> {
+    let site = crate::Site::parse(&config.url)?;
+    let config = site.with_token(config.token.clone());
+    let http = crate::http_client(&config.url)
+        .build()
+        .map_err(|error| format!("HTTP client: {error}"))?;
+    Ok(ask(&http, &config, request).await)
 }
 
 pub(crate) async fn ask(http: &reqwest::Client, config: &Config, request: &MarketRequest) -> MarketReply {
