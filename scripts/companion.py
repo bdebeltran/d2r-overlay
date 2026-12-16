@@ -2,6 +2,7 @@
 """Local GTK companion for the D2R capture diagnostic."""
 
 import argparse
+import base64
 import json
 from pathlib import Path
 import signal
@@ -12,7 +13,8 @@ import gi
 
 gi.require_version("Gtk", "3.0")
 gi.require_version("Gdk", "3.0")
-from gi.repository import Gdk, Gio, GLib, Gtk
+gi.require_version("GdkPixbuf", "2.0")
+from gi.repository import Gdk, GdkPixbuf, Gio, GLib, Gtk
 
 SCRIPTS = Path(__file__).resolve().parent
 DEFAULT_CLI = SCRIPTS.parent / "target/debug/stata-cli"
@@ -168,7 +170,9 @@ class Companion:
         self.got_result = False
         self.price_item = None
         self.market_item = None
+        self.currency_id = None
         self.market_results = None
+        self.listing_preview = None
         self.lookup_generation = 0
         self.lookup_process = None
         self.lookup_blocked_until = {}
@@ -213,6 +217,8 @@ class Companion:
         self.price_controls.pack_start(self.economy, False, False, 0)
         self.lookup_button = button("_Check price", self.lookup)
         self.price_controls.pack_start(self.lookup_button, False, False, 0)
+        self.listing_button = button("_Preview listing", self.preview_listing)
+        self.price_controls.pack_end(self.listing_button, False, False, 0)
         body.pack_start(self.price_controls, False, False, 0)
         self.price_status = label("", "status")
         body.pack_start(self.price_status, False, False, 0)
@@ -236,8 +242,10 @@ class Companion:
             child.destroy()
 
     def message(self, title):
+        self.listing_preview = None
         self.price_item = None
         self.market_item = None
+        self.currency_id = None
         self.realm_changed()
         self.clear()
         self.result.pack_start(label(title, "heading"), False, False, 0)
@@ -248,7 +256,8 @@ class Companion:
             "live",
             [
                 sys.executable, "-B", str(SCRIPTS / "capture-portal.py"), "listen",
-                "--events", "--source", self.source.get_active_id(), "--cli", str(self.cli),
+                "--events", "--listing-preview", "--source", self.source.get_active_id(),
+                "--cli", str(self.cli),
             ],
             "Select the game display in the desktop source picker.",
         )
@@ -266,7 +275,10 @@ class Companion:
         picker.destroy()
 
     def analyze_file(self, path):
-        self.launch("file", [str(self.cli), "analyze", str(path)], "Reading screenshot…")
+        self.launch(
+            "file", [str(self.cli), "analyze", str(path), "--listing-preview"],
+            "Reading screenshot…",
+        )
 
     def launch(self, mode, argv, status):
         if self.child is not None or self.closing:
@@ -348,6 +360,8 @@ class Companion:
 
         self.price_item = analysis.get("price_item")
         self.market_item = analysis.get("market_item")
+        self.currency_id = analysis.get("currency_id")
+        self.listing_preview = analysis.get("listing_preview") or analysis.get("listing_preview_error")
         self.realm_changed()
         self.got_result = True
         status = "Sharing is active. Press your shortcut to capture again." if self.mode == "live" else "Screenshot analyzed locally."
@@ -359,27 +373,79 @@ class Companion:
         self.lookup_generation += 1
         self.price_status.set_text("")
         self.update_lookup_button()
+        self.listing_button.set_sensitive(self.listing_preview is not None and not self.closing)
+
+    def preview_listing(self, *_):
+        draft = self.listing_preview
+        if draft is None:
+            return
+        if isinstance(draft, str):
+            self.price_status.set_text(f"Listing preview unavailable. {draft}")
+            return
+        try:
+            loader = GdkPixbuf.PixbufLoader.new_with_type("png")
+            loader.write(base64.b64decode(draft["preview_png"], validate=True))
+            loader.close()
+            pixbuf = loader.get_pixbuf()
+            scale = min(1, 480 / pixbuf.get_width(), 440 / pixbuf.get_height())
+            if scale < 1:
+                pixbuf = pixbuf.scale_simple(
+                    max(1, int(scale * pixbuf.get_width())),
+                    max(1, int(scale * pixbuf.get_height())),
+                    GdkPixbuf.InterpType.BILINEAR,
+                )
+
+            dialog = Gtk.Dialog(title="Listing preview", transient_for=self.window, modal=True)
+            dialog.add_button("_Close", Gtk.ResponseType.CLOSE)
+            body = dialog.get_content_area()
+            body.set_spacing(12)
+            body.set_border_width(16)
+            body.add(label(draft["parse"]["name"], "heading"))
+            realm = ECONOMIES.get(self.economy.get_active_id())
+            body.add(label(realm[0] if realm else "Realm has not been selected", "status"))
+            body.add(Gtk.Image.new_from_pixbuf(pixbuf))
+            body.add(label(f"Tooltip crop · {draft['width']} × {draft['height']} px · Local preview", "status"))
+            dialog.show_all()
+            dialog.run()
+            dialog.destroy()
+        except (GLib.Error, ValueError, KeyError, TypeError):
+            self.price_status.set_text("Listing preview could not be opened.")
+
+    def lookup_command(self):
+        if self.price_item is not None:
+            return "quote"
+        if self.currency_id:
+            return "currency"
+        if self.market_item is not None:
+            return "market"
+        return None
 
     def update_lookup_button(self):
-        self.lookup_button.set_label("_Check price" if self.price_item or not self.market_item else "Search _market")
+        command = self.lookup_command()
+        self.lookup_button.set_label({
+            "market": "Search _market",
+            "currency": "Check currency _value",
+        }.get(command, "_Check price"))
         self.lookup_button.set_sensitive(
-            (self.price_item is not None or self.market_item is not None)
-            and self.economy.get_active_id() in ECONOMIES
+            command is not None and self.economy.get_active_id() in ECONOMIES
             and self.lookup_process is None and not self.closing
         )
 
     def lookup(self, *_):
         realm = self.economy.get_active_id()
-        item = self.price_item if self.price_item is not None else self.market_item
-        if item is None or realm not in ECONOMIES or self.lookup_process is not None:
+        command = self.lookup_command()
+        if command is None or realm not in ECONOMIES or self.lookup_process is not None:
             return
-        command = "quote" if self.price_item is not None else "market"
         remaining = self.lookup_blocked_until.get(command, 0) - time.monotonic()
         if remaining > 0:
             self.price_status.set_text(f"Rate limited. Try again in {int(remaining) + 1} seconds.")
             return
         _, mode, ladder = ECONOMIES[realm]
-        request = {"economy": {"mode": mode, "ladder": ladder, "game": "rotw"}, "item": item}
+        request = {"economy": {"mode": mode, "ladder": ladder, "game": "rotw"}}
+        if command == "currency":
+            request["currency_id"] = self.currency_id
+        else:
+            request["item"] = self.price_item if command == "quote" else self.market_item
         self.clear_market()
         try:
             self.lookup_process = Gio.Subprocess.new(
@@ -389,9 +455,11 @@ class Companion:
         except GLib.Error as error:
             self.price_status.set_text(error.message)
             return
-        self.price_status.set_text(
-            "Checking price with Stata.gg…" if command == "quote" else "Searching the Stata.gg market…"
-        )
+        self.price_status.set_text({
+            "quote": "Checking price with Stata.gg…",
+            "market": "Searching the Stata.gg market…",
+            "currency": "Checking currency value with Stata.gg…",
+        }[command])
         self.update_lookup_button()
         self.lookup_process.communicate_utf8_async(
             json.dumps(request), None, self.lookup_finished, (self.lookup_generation, command)
@@ -416,13 +484,16 @@ class Companion:
                 self.lookup_blocked_until[command] = time.monotonic() + delay
             if generation != self.lookup_generation:
                 return
-            if status == "priced":
+            if status in {"priced", "currency"}:
                 basis = quote.get("basis")
                 detail = f" · {basis}" if basis and basis != "current" else ""
                 as_of = quote.get("as_of")
                 if as_of:
                     detail += f" · {as_of}"
-                text = f"Estimate {quote['count']:g} {quote['rune']}{detail}"
+                if status == "currency":
+                    text = f"Currency value {quote['ber']:g} Ber{detail}"
+                else:
+                    text = f"Estimate {quote['count']:g} {quote['rune']}{detail}"
             elif status == "market":
                 text = self.render_market(quote["market"])
             elif status == "throttled":
@@ -431,6 +502,7 @@ class Companion:
                 text = {
                     "signed_out": "Pair first with scripts/stata-account.py pair.",
                     "unauthorized": "Pairing expired or was revoked. Sign out, then pair again.",
+                    "no_currency_value": "Stata.gg has no currency value for this item and realm.",
                     "no_estimate": "Stata.gg has no rune estimate for this item.",
                     "refused": "Stata.gg declined this price request.",
                     "no_matches": "Stata.gg returned no market matches for this item and realm.",

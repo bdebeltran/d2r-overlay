@@ -134,7 +134,7 @@ def lookup(transport, credentials, command):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=("status", "pair", "sign-out", "quote", "market"))
+    parser.add_argument("command", choices=("status", "pair", "sign-out", "quote", "market", "currency"))
     parser.add_argument("--transport", type=Path, default=TRANSPORT)
     args = parser.parse_args()
     transport = args.transport.resolve()
@@ -150,7 +150,7 @@ def main():
                         "cargo build --locked -p stata-client --bin stata-account-transport"
                     )
                 pair(transport, credentials)
-            elif args.command in {"quote", "market"}:
+            elif args.command in {"quote", "market", "currency"}:
                 lookup(transport, credentials, args.command)
             else:
                 token = credentials.lookup()

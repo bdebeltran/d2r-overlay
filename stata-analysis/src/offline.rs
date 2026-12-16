@@ -3,7 +3,7 @@ use image::DynamicImage;
 use ort::session::Session;
 use reader::detect::{detect_tooltip_onnx, widen_to_text};
 use reader::lines::reading_crop;
-use reader::ocr::LineReader;
+use reader::ocr::{LineReader, ReadLine};
 use reader::{Bbox, Model};
 use serde::Serialize;
 use std::error::Error;
@@ -33,6 +33,8 @@ pub struct Analysis {
     pub lines: Vec<String>,
     pub item: Option<D2Item>,
     pub template_id: Option<u32>,
+    #[serde(skip)]
+    pub read_lines: Vec<ReadLine>,
     pub timings: Timings,
 }
 
@@ -73,6 +75,7 @@ impl Analyzer {
                 lines: Vec::new(),
                 item: None,
                 template_id: None,
+                read_lines: Vec::new(),
                 timings,
             });
         };
@@ -107,6 +110,7 @@ impl Analyzer {
             lines,
             item,
             template_id,
+            read_lines: read,
             timings,
         })
     }

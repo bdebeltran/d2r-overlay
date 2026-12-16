@@ -1,5 +1,7 @@
 //! Shared request shaping for the Windows overlay and the Linux companion.
 
+pub mod listing;
+
 use regex::Regex;
 use stata_analysis::D2Item;
 use stata_analysis::filler::{Kind, Socketable};
@@ -163,4 +165,19 @@ pub fn facet_attributes(item: &D2Item, facet: &Socketable) -> BTreeMap<String, S
         .filter_map(|m| m.template.as_deref())
         .collect();
     site.attributes(Some(id), None, None, &templates)
+}
+
+pub fn misc_id(site: &site::Site, name: &str) -> Option<String> {
+    let name = normalize(name);
+    (site.items().iter())
+        .find(|i| i.kind == "misc" && normalize(&i.name) == name)
+        .map(|i| i.id.clone())
+}
+
+pub fn currency_id(item: &D2Item) -> Option<String> {
+    let id = match &item.catalog_id {
+        Some(id) => Some(id.clone()),
+        None => misc_id(site::get()?, &item.name),
+    };
+    id.filter(|id| id.starts_with("misc:"))
 }

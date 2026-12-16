@@ -3995,6 +3995,7 @@ dependencies = [
 name = "stata-cli"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
  "image 0.24.9",
  "serde_json",
  "stata-analysis",
@@ -4039,7 +4040,9 @@ dependencies = [
 name = "stata-quote"
 version = "0.1.0"
 dependencies = [
+ "reader",
  "regex",
+ "serde_json",
  "stata-analysis",
  "stata-catalog",
  "stata-client",

@@ -2,8 +2,8 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use stata_client::pairing::{Ended, Pairing};
 use stata_client::{
-    MarketReply, MarketRequest, ModelAnswer, PUBLIC_SITE, PriceReply, PriceRequest, Revoked, Site,
-    quote, revoke, search,
+    CurrenciesReply, Economy, MarketReply, MarketRequest, ModelAnswer, PUBLIC_SITE, PriceReply,
+    PriceRequest, Revoked, Site, currency_values, quote, revoke, search,
 };
 use std::error::Error;
 use std::io::{self, IsTerminal, Read, Write};
@@ -26,7 +26,7 @@ async fn run() -> Result<(), Box<dyn Error>> {
     let mut args = std::env::args().skip(1);
     let command = args
         .next()
-        .ok_or("expected pair, revoke, quote or market")?;
+        .ok_or("expected pair, revoke, quote, market or currency")?;
     let site = Site::parse(args.next().as_deref().unwrap_or(PUBLIC_SITE))?;
     if args.next().is_some() {
         return Err("unexpected transport arguments".into());
@@ -73,7 +73,18 @@ async fn run() -> Result<(), Box<dyn Error>> {
             let reply = search(&site.with_token(input.token), &input.request).await?;
             emit(market_response(reply))?;
         }
-        _ => return Err("expected pair, revoke, quote or market".into()),
+        "currency" => {
+            #[derive(Deserialize)]
+            struct CurrencyRequest {
+                economy: Economy,
+                currency_id: String,
+            }
+            let input: LookupInput<CurrencyRequest> = read_lookup()?;
+            let reply =
+                currency_values(&site.with_token(input.token), &input.request.economy).await?;
+            emit(currency_response(reply, &input.request.currency_id))?;
+        }
+        _ => return Err("expected pair, revoke, quote, market or currency".into()),
     }
     Ok(())
 }
@@ -98,6 +109,28 @@ fn read_lookup<T: serde::de::DeserializeOwned>() -> Result<LookupInput<T>, Box<d
         return Err("lookup requires a credential".into());
     }
     Ok(payload)
+}
+
+fn currency_response(reply: CurrenciesReply, id: &str) -> Value {
+    match reply {
+        CurrenciesReply::Answer { list, .. } => {
+            match list.items.iter().find(|value| value.item == id) {
+                Some(value) => json!({
+                    "status": "currency",
+                    "ber": value.ber,
+                    "basis": list.basis,
+                    "as_of": list.as_of,
+                }),
+                None => json!({"status": "no_currency_value"}),
+            }
+        }
+        CurrenciesReply::Unauthorized => json!({"status": "unauthorized"}),
+        CurrenciesReply::Throttled(wait) => {
+            json!({"status": "throttled", "retry_after": wait.as_secs()})
+        }
+        CurrenciesReply::Unavailable(_) => json!({"status": "unavailable"}),
+        CurrenciesReply::Failed(_) | CurrenciesReply::Unchanged => json!({"status": "failed"}),
+    }
 }
 
 fn market_response(reply: MarketReply) -> Value {

@@ -46,16 +46,24 @@ pub enum CurrenciesReply {
     Failed(String),
 }
 
+/// Fetch current currency values for an explicit economy without background workers.
+pub async fn currency_values(config: &Config, economy: &Economy) -> Result<CurrenciesReply, String> {
+    let site = crate::Site::parse(&config.url)?;
+    let config = site.with_token(config.token.clone());
+    let http = crate::http_client(&config.url)
+        .build()
+        .map_err(|error| format!("HTTP client: {error}"))?;
+    Ok(ask(&http, &config, economy, None).await)
+}
+
 pub(crate) async fn ask(http: &reqwest::Client, config: &Config, economy: &Economy, etag: Option<&str>) -> CurrenciesReply {
-    let url = format!(
-        "{}/api/v1/currencies?mode={}&ladder={}&game={}",
-        config.url,
-        economy.mode,
-        if economy.ladder { 1 } else { 0 },
-        economy.game
-    );
     let mut request = http
-        .get(url)
+        .get(format!("{}/api/v1/currencies", config.url))
+        .query(&[
+            ("mode", economy.mode.as_str()),
+            ("ladder", if economy.ladder { "1" } else { "0" }),
+            ("game", economy.game.as_str()),
+        ])
         .bearer_auth(&config.token)
         .timeout(CURRENCIES_TIMEOUT)
         .header("Accept", "application/json");

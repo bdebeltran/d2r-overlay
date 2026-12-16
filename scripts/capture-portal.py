@@ -194,8 +194,11 @@ def capture_png(pipeline, check, timeout):
 
 def analyze(pipeline, check, args, sequence):
     png = capture_png(pipeline, check, args.frame_timeout)
+    command = [str(args.cli), "analyze", "-"]
+    if args.listing_preview:
+        command.append("--listing-preview")
     result = subprocess.run(
-        [str(args.cli), "analyze", "-"], input=png,
+        command, input=png,
         stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=30,
     )
     check()
@@ -269,6 +272,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("mode", nargs="?", choices=("timed", "listen", "trigger"), default="timed")
     parser.add_argument("--events", action="store_true", help="emit listen-mode state as JSON")
+    parser.add_argument("--listing-preview", action="store_true", help="include a local tooltip draft")
     parser.add_argument("--source", choices=("monitor", "window"), default="monitor")
     parser.add_argument("--delay", type=float, default=8)
     parser.add_argument("--count", type=int, help="maximum capture attempts (default: one in timed mode)")

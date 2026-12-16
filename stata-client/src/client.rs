@@ -764,48 +764,7 @@ impl StataClient {
     }
 
     async fn post(&self, listing: &Listing) -> Attempt {
-        let item = match serde_json::to_string(&listing.item.sendable()) {
-            Ok(item) => item,
-            Err(e) => return Attempt::Done(Outcome::Failed(format!("item JSON: {e}"))),
-        };
-        let crop = Part::bytes(listing.crop.clone())
-            .file_name("crop.webp")
-            .mime_str("image/webp")
-            .expect("a valid mime type");
-        let form = Form::new().text("item", item).part("crop", crop);
-        let request = self
-            .http
-            .post(format!("{}/api/v1/items", self.config.url))
-            .bearer_auth(&self.config.token)
-            .header("Accept", "application/json")
-            .header("Idempotency-Key", &listing.key)
-            .multipart(form);
-        let response = match request.send().await {
-            Ok(response) => response,
-            Err(e) => return Attempt::Retry(describe(&e)),
-        };
-        let status = response.status().as_u16();
-        let header = |name: &str| {
-            response
-                .headers()
-                .get(name)
-                .and_then(|v| v.to_str().ok())
-                .map(str::to_string)
-        };
-        let location = header("location");
-        let replayed = header("idempotent-replayed").is_some_and(|v| v == "true");
-        let retry_after = header("retry-after").as_deref().and_then(retry_after);
-        let body = match read_body(response).await {
-            Ok(body) => body,
-            Err(BodyError::TooLarge) => return Attempt::Done(Outcome::Failed(too_large())),
-            Err(BodyError::Broken(error)) => return Attempt::Retry(describe(&error)),
-        };
-        throttled(
-            judge(status, location.as_deref(), replayed, &body),
-            status,
-            retry_after,
-            &body,
-        )
+        post_listing(&self.http, &self.config, listing).await
     }
 
     pub async fn web_login(&self) -> WebLogin {
@@ -867,6 +826,97 @@ impl StataClient {
         };
         WebLogin::Failed { why, unauthorized }
     }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum DraftSubmission {
+    Accepted { id: String, confirm_url: Option<String> },
+    Rejected { status: u16 },
+    RateLimited { retry_after: u64 },
+    Uncertain,
+}
+
+/// Submit one already-confirmed draft using the caller's idempotency key.
+/// This primitive does not persist drafts, retry, or open the confirmation page.
+pub async fn submit_draft_once(config: &Config, listing: &Listing) -> Result<DraftSubmission, String> {
+    let url = crate::Site::parse(&config.url)?.url;
+    let origin = reqwest::Url::parse(&url).map_err(|error| error.to_string())?;
+    if config.token.is_empty()
+        || uuid::Uuid::parse_str(&listing.key).is_err()
+        || listing.crop.len() > crate::MAX_CROP_BYTES
+        || webp::BitstreamFeatures::new(&listing.crop).is_none_or(|crop| {
+            crop.width() == 0 || crop.height() == 0
+                || crop.width() > crate::crop::MAX_CROP_SIDE
+                || crop.height() > crate::crop::MAX_CROP_SIDE
+        })
+    {
+        return Err("a draft requires a credential, UUID and valid bounded WebP crop".into());
+    }
+    let http = crate::http_client(&url)
+        .timeout(TIMEOUT)
+        .connect_timeout(CONNECT_TIMEOUT)
+        .retry(reqwest::retry::never())
+        .build()
+        .map_err(|error| format!("HTTP client: {error}"))?;
+    let config = Config { url, token: config.token.clone() };
+    Ok(match post_listing(&http, &config, listing).await {
+        Attempt::Done(Outcome::Sent { id, url, .. }) => {
+            let confirm_url = origin.join(&url).ok().filter(|target| {
+                target.origin() == origin.origin()
+                    && target.username().is_empty()
+                    && target.password().is_none()
+            }).map(|target| target.to_string());
+            DraftSubmission::Accepted { id, confirm_url }
+        }
+        Attempt::Done(Outcome::Refused { status, .. }) if (400..500).contains(&status) =>
+            DraftSubmission::Rejected { status },
+        Attempt::Later { wait, .. } => DraftSubmission::RateLimited { retry_after: wait },
+        _ => DraftSubmission::Uncertain,
+    })
+}
+
+async fn post_listing(http: &reqwest::Client, config: &Config, listing: &Listing) -> Attempt {
+    let item = match serde_json::to_string(&listing.item.sendable()) {
+        Ok(item) => item,
+        Err(e) => return Attempt::Done(Outcome::Failed(format!("item JSON: {e}"))),
+    };
+    let crop = Part::bytes(listing.crop.clone())
+        .file_name("crop.webp")
+        .mime_str("image/webp")
+        .expect("a valid mime type");
+    let form = Form::new().text("item", item).part("crop", crop);
+    let request = http
+        .post(format!("{}/api/v1/items", config.url))
+        .bearer_auth(&config.token)
+        .header("Accept", "application/json")
+        .header("Idempotency-Key", &listing.key)
+        .multipart(form);
+    let response = match request.send().await {
+        Ok(response) => response,
+        Err(e) => return Attempt::Retry(describe(&e)),
+    };
+    let status = response.status().as_u16();
+    let header = |name: &str| {
+        response
+            .headers()
+            .get(name)
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_string)
+    };
+    let location = header("location");
+    let replayed = header("idempotent-replayed").is_some_and(|v| v == "true");
+    let retry_after = header("retry-after").as_deref().and_then(retry_after);
+    let body = match read_body(response).await {
+        Ok(body) => body,
+        Err(BodyError::TooLarge) => return Attempt::Done(Outcome::Failed(too_large())),
+        Err(BodyError::Broken(error)) => return Attempt::Retry(describe(&error)),
+    };
+    throttled(
+        judge(status, location.as_deref(), replayed, &body),
+        status,
+        retry_after,
+        &body,
+    )
 }
 
 pub async fn revoke(config: &Config) -> Revoked {

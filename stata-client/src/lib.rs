@@ -12,9 +12,9 @@ pub mod store;
 mod tz;
 mod update;
 
-pub use client::{Outcome, Revoked, StataClient, StataHandle, WebLogin, revoke};
+pub use client::{DraftSubmission, Outcome, Revoked, StataClient, StataHandle, WebLogin, revoke, submit_draft_once};
 pub use crop::{MAX_CROP_BYTES, encode_crop};
-pub use currencies::{CurrenciesReply, CurrencyList};
+pub use currencies::{CurrenciesReply, CurrencyList, currency_values};
 pub use looks::{Art, BaseLooks, Looks};
 pub use market::{CurrencyPart, Market, MarketItem, MarketReply, MarketRequest, search};
 pub use prices::{
