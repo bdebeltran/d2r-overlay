@@ -7,6 +7,7 @@ import fcntl
 import json
 import os
 from pathlib import Path
+import sqlite3
 import subprocess
 import sys
 from urllib.parse import urlsplit
@@ -17,6 +18,7 @@ gi.require_version("Secret", "1")
 from gi.repository import Gio, GLib, Secret
 
 from capture_control import socket_path
+import listing_state
 
 SITE = "https://stata.gg"
 TRANSPORT = Path(__file__).resolve().parents[1] / "target/debug/stata-account-transport"
@@ -132,9 +134,24 @@ def lookup(transport, credentials, command):
     print(json.dumps(json.loads(result.stdout)))
 
 
+def listing_command(transport, credentials, command):
+    token = credentials.lookup()
+    if not token:
+        return {"status": "signed_out"}
+    data = sys.stdin.buffer.read(listing_state.MAX_INPUT + 1)
+    if len(data) > listing_state.MAX_INPUT:
+        raise RuntimeError("The listing draft exceeds the input limit.")
+    request = json.loads(data)
+    if command == "resolve-draft":
+        return listing_state.resolve(SITE, token, request)
+    if not transport.is_file():
+        raise RuntimeError("Build the account transport before sending a draft.")
+    return listing_state.submit(transport, SITE, token, request)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=("status", "pair", "sign-out", "quote", "market", "currency"))
+    parser.add_argument("command", choices=("status", "pair", "sign-out", "quote", "market", "currency", "draft", "resolve-draft"))
     parser.add_argument("--transport", type=Path, default=TRANSPORT)
     args = parser.parse_args()
     transport = args.transport.resolve()
@@ -152,6 +169,8 @@ def main():
                 pair(transport, credentials)
             elif args.command in {"quote", "market", "currency"}:
                 lookup(transport, credentials, args.command)
+            elif args.command in {"draft", "resolve-draft"}:
+                print(json.dumps(listing_command(transport, credentials, args.command)))
             else:
                 token = credentials.lookup()
                 if not token:
@@ -170,7 +189,7 @@ def main():
     except GLib.Error:
         print("stata-account: desktop keyring or browser unavailable. Check your desktop session.", file=sys.stderr)
         return 1
-    except (OSError, RuntimeError, subprocess.TimeoutExpired, json.JSONDecodeError) as error:
+    except (OSError, RuntimeError, subprocess.TimeoutExpired, ValueError, KeyError, TypeError, sqlite3.Error) as error:
         print(f"stata-account: {error}", file=sys.stderr)
         return 1
     return 0

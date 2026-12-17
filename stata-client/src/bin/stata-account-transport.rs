@@ -1,9 +1,11 @@
+use base64::Engine;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use stata_client::pairing::{Ended, Pairing};
 use stata_client::{
-    CurrenciesReply, Economy, MarketReply, MarketRequest, ModelAnswer, PUBLIC_SITE, PriceReply,
-    PriceRequest, Revoked, Site, currency_values, quote, revoke, search,
+    CurrenciesReply, DraftSubmission, Economy, Item, Line, Listing, MarketReply, MarketRequest,
+    ModelAnswer, PUBLIC_SITE, PriceReply, PriceRequest, Revoked, Site, currency_values, quote,
+    revoke, search, submit_draft_once,
 };
 use std::error::Error;
 use std::io::{self, IsTerminal, Read, Write};
@@ -26,7 +28,7 @@ async fn run() -> Result<(), Box<dyn Error>> {
     let mut args = std::env::args().skip(1);
     let command = args
         .next()
-        .ok_or("expected pair, revoke, quote, market or currency")?;
+        .ok_or("expected pair, revoke, quote, market, currency or draft")?;
     let site = Site::parse(args.next().as_deref().unwrap_or(PUBLIC_SITE))?;
     if args.next().is_some() {
         return Err("unexpected transport arguments".into());
@@ -84,7 +86,46 @@ async fn run() -> Result<(), Box<dyn Error>> {
                 currency_values(&site.with_token(input.token), &input.request.economy).await?;
             emit(currency_response(reply, &input.request.currency_id))?;
         }
-        _ => return Err("expected pair, revoke, quote, market or currency".into()),
+        "draft" => {
+            #[derive(Deserialize)]
+            struct DraftInput {
+                key: String,
+                economy: Economy,
+                parse: Value,
+                lines: Vec<Line>,
+                crop_webp: String,
+            }
+            let input: LookupInput<DraftInput> = read_request(512 * 1024)?;
+            let draft = input.request;
+            let crop = base64::engine::general_purpose::STANDARD.decode(draft.crop_webp)?;
+            let listing = Listing {
+                key: draft.key,
+                item: Item {
+                    overlay_version: env!("CARGO_PKG_VERSION").into(),
+                    parse: draft.parse,
+                    lines: draft.lines,
+                    economy: draft.economy,
+                    look: None,
+                    look_score: None,
+                    capture: None,
+                },
+                crop,
+            };
+            let reply = submit_draft_once(&site.with_token(input.token), &listing).await?;
+            emit(match reply {
+                DraftSubmission::Accepted { id, confirm_url } => {
+                    json!({"status": "accepted", "id": id, "confirm_url": confirm_url})
+                }
+                DraftSubmission::Rejected { status } => {
+                    json!({"status": "rejected", "http_status": status})
+                }
+                DraftSubmission::RateLimited { retry_after } => {
+                    json!({"status": "throttled", "retry_after": retry_after})
+                }
+                DraftSubmission::Uncertain => json!({"status": "uncertain"}),
+            })?;
+        }
+        _ => return Err("expected pair, revoke, quote, market, currency or draft".into()),
     }
     Ok(())
 }
@@ -96,17 +137,23 @@ struct LookupInput<T> {
 }
 
 fn read_lookup<T: serde::de::DeserializeOwned>() -> Result<LookupInput<T>, Box<dyn Error>> {
+    read_request(TOKEN_LIMIT)
+}
+
+fn read_request<T: serde::de::DeserializeOwned>(
+    limit: u64,
+) -> Result<LookupInput<T>, Box<dyn Error>> {
     if io::stdin().is_terminal() {
-        return Err("a lookup requires an account request on standard input".into());
+        return Err("the account request must be supplied on standard input".into());
     }
     let mut bytes = Vec::new();
-    io::stdin().take(TOKEN_LIMIT + 1).read_to_end(&mut bytes)?;
-    if bytes.len() as u64 > TOKEN_LIMIT {
-        return Err("lookup request exceeds the input limit".into());
+    io::stdin().take(limit + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > limit {
+        return Err("account request exceeds the input limit".into());
     }
     let payload: LookupInput<T> = serde_json::from_slice(&bytes)?;
-    if payload.token.is_empty() {
-        return Err("lookup requires a credential".into());
+    if payload.token.is_empty() || payload.token.len() as u64 > TOKEN_LIMIT {
+        return Err("invalid account credential length".into());
     }
     Ok(payload)
 }

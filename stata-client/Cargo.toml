@@ -6,6 +6,7 @@ license = "AGPL-3.0-only"
 description = "The overlay's client for stata.gg: sends an item (POST /api/v1/items) with a queue on disk for failed sends, pairs, asks prices, fetches looks, polls terror zones, asks for the web login link, and seals the token"
 
 [dependencies]
+base64 = "0.22.1"
 reqwest = { version = "0.12", default-features = false, features = [
     "multipart", "native-tls-alpn", "http2", "charset", "system-proxy",
 ] }

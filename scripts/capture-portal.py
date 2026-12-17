@@ -5,6 +5,7 @@ import argparse
 from contextlib import contextmanager, nullcontext
 import json
 import os
+import select
 from pathlib import Path
 import subprocess
 import sys
@@ -173,7 +174,7 @@ def wait_until(deadline, check):
         time.sleep(min(0.05, remaining))
 
 
-def capture_png(pipeline, check, timeout):
+def capture_png(pipeline, check, timeout, discard_first=False):
     sink = pipeline.get_by_name("frames")
     gate = pipeline.get_by_name("gate")
     while sink.emit("try-pull-sample", 0) is not None:
@@ -185,6 +186,9 @@ def capture_png(pipeline, check, timeout):
             check()
             sample = sink.emit("try-pull-sample", 100 * Gst.MSECOND)
             if sample is not None:
+                if discard_first:
+                    discard_first = False
+                    continue
                 buffer = sample.get_buffer()
                 return buffer.extract_dup(0, buffer.get_size())
         raise TimeoutError("No new PipeWire frame arrived after the trigger")
@@ -192,8 +196,8 @@ def capture_png(pipeline, check, timeout):
         gate.set_property("drop", True)
 
 
-def analyze(pipeline, check, args, sequence):
-    png = capture_png(pipeline, check, args.frame_timeout)
+def analyze(pipeline, check, args, sequence, discard_first=False):
+    png = capture_png(pipeline, check, args.frame_timeout, discard_first)
     command = [str(args.cli), "analyze", "-"]
     if args.listing_preview:
         command.append("--listing-preview")
@@ -210,6 +214,34 @@ def analyze(pipeline, check, args, sequence):
 def emit_event(args, event, **fields):
     if args.events:
         print(json.dumps({"event": event, **fields}), flush=True)
+
+
+def wait_for_preparation(sequence, check, control=None, timeout=3):
+    """Wait for the companion to acknowledge this exact capture before opening the gate."""
+    if control is None:
+        control = sys.stdin.fileno()
+    ready = f"ready {sequence}\n".encode()
+    cleared = f"cleared {sequence}\n".encode()
+    deadline = time.monotonic() + timeout
+    reply = bytearray()
+    while time.monotonic() < deadline:
+        check()
+        readable, _, _ = select.select([control], [], [], 0.05)
+        if not readable:
+            continue
+        data = os.read(control, 64 - len(reply))
+        if not data:
+            raise RuntimeError("Companion closed the capture control pipe.")
+        reply.extend(data)
+        if reply == ready:
+            return False
+        if reply == cleared:
+            # Drain compositor transition frames while the gate remains closed.
+            wait_until(time.monotonic() + 0.12, check)
+            return True
+        if not ready.startswith(reply) and not cleared.startswith(reply):
+            raise RuntimeError("Invalid companion acknowledgement for capture.")
+    raise TimeoutError("Companion did not confirm the overlay was hidden. Capture skipped.")
 
 
 def capture_loop(pipeline, check, args, receiver):
@@ -240,7 +272,8 @@ def capture_loop(pipeline, check, args, receiver):
         sequence += 1
         emit_event(args, "capturing", capture=sequence)
         try:
-            analyze(pipeline, check, args, sequence)
+            discard_first = args.prepare_capture and wait_for_preparation(sequence, check)
+            analyze(pipeline, check, args, sequence, discard_first)
         except TimeoutError as error:
             emit_event(args, "capture_error", capture=sequence, message=str(error))
             print(f"Capture {sequence}: {error}", file=sys.stderr, flush=True)
@@ -272,6 +305,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("mode", nargs="?", choices=("timed", "listen", "trigger"), default="timed")
     parser.add_argument("--events", action="store_true", help="emit listen-mode state as JSON")
+    parser.add_argument("--prepare-capture", action="store_true", help="wait for a companion acknowledgement before capture")
     parser.add_argument("--listing-preview", action="store_true", help="include a local tooltip draft")
     parser.add_argument("--source", choices=("monitor", "window"), default="monitor")
     parser.add_argument("--delay", type=float, default=8)
@@ -281,6 +315,8 @@ def main():
     parser.add_argument("--cli", type=Path, default=Path(__file__).resolve().parents[1] / "target/debug/stata-cli")
     args = parser.parse_args()
     args.cli = args.cli.resolve()
+    if args.prepare_capture and (args.mode != "listen" or not args.events):
+        parser.error("--prepare-capture requires listen --events")
     if args.count is None and args.mode == "timed":
         args.count = 1
     if (args.count is not None and not 1 <= args.count <= 20) or not all(

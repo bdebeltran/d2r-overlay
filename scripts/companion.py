@@ -8,6 +8,7 @@ from pathlib import Path
 import signal
 import sys
 import time
+from urllib.parse import urlsplit
 
 import gi
 
@@ -15,6 +16,8 @@ gi.require_version("Gtk", "3.0")
 gi.require_version("Gdk", "3.0")
 gi.require_version("GdkPixbuf", "2.0")
 from gi.repository import Gdk, GdkPixbuf, Gio, GLib, Gtk
+
+from wayland_overlay import Overlay, monitor_label
 
 SCRIPTS = Path(__file__).resolve().parent
 DEFAULT_CLI = SCRIPTS.parent / "target/debug/stata-cli"
@@ -42,10 +45,11 @@ separator { background-color: #4b4134; }
 class Child:
     """Drain both pipes asynchronously and finish once the child has exited."""
 
-    def __init__(self, argv, on_line, on_finished):
-        self.process = Gio.Subprocess.new(
-            argv, Gio.SubprocessFlags.STDOUT_PIPE | Gio.SubprocessFlags.STDERR_PIPE
-        )
+    def __init__(self, argv, on_line, on_finished, *, control=False):
+        flags = Gio.SubprocessFlags.STDOUT_PIPE | Gio.SubprocessFlags.STDERR_PIPE
+        if control:
+            flags |= Gio.SubprocessFlags.STDIN_PIPE
+        self.process = Gio.Subprocess.new(argv, flags)
         self.on_line = on_line
         self.on_finished = on_finished
         self.error = ""
@@ -56,6 +60,11 @@ class Child:
         self.read(self.process.get_stdout_pipe(), True, bytearray())
         self.read(self.process.get_stderr_pipe(), False, bytearray())
         self.process.wait_async(None, self.waited)
+
+    def capture_ready(self, sequence, cleared):
+        status = "cleared" if cleared else "ready"
+        # There is one in-flight capture and one short reply on this pipe.
+        self.process.get_stdin_pipe().write_all(f"{status} {sequence}\n".encode(), None)
 
     def read(self, stream, stdout, pending):
         stream.read_bytes_async(8192, GLib.PRIORITY_DEFAULT, None, self.read_chunk, (stdout, pending))
@@ -161,8 +170,9 @@ def market_row(row, sold):
 
 
 class Companion:
-    def __init__(self, cli):
+    def __init__(self, cli, overlay_seconds=6):
         self.cli = cli
+        self.overlay_seconds = overlay_seconds
         self.child = None
         self.mode = None
         self.stopping = False
@@ -173,9 +183,19 @@ class Companion:
         self.currency_id = None
         self.market_results = None
         self.listing_preview = None
+        self.draft_process = None
+        self.draft_review = None
+        self.draft_url = None
         self.lookup_generation = 0
         self.lookup_process = None
         self.lookup_blocked_until = {}
+        self.overlay = None
+        self.overlay_outputs = []
+        self.overlay_closed_at = float("-inf")
+        try:
+            self.overlay = Overlay()
+        except RuntimeError as error:
+            self.overlay_unavailable = str(error)
 
         self.window = Gtk.Window(title="Stata.gg Companion")
         self.window.set_default_size(540, 630)
@@ -197,6 +217,8 @@ class Companion:
         toolbar.pack_start(self.source, False, False, 0)
         self.start_button = button("_Start sharing", self.start)
         self.start_button.get_style_context().add_class("suggested-action")
+        if self.overlay is None:
+            self.start_button.set_tooltip_text(self.overlay_unavailable)
         toolbar.pack_start(self.start_button, False, False, 0)
         self.stop_button = button("S_top", self.stop)
         toolbar.pack_start(self.stop_button, False, False, 0)
@@ -206,6 +228,30 @@ class Companion:
         self.status = label("Open a Diablo screenshot or start sharing to use your COSMIC shortcut.", "status")
         body.pack_start(self.status, False, False, 0)
         body.pack_start(Gtk.Separator(), False, False, 0)
+        if self.overlay is not None:
+            overlay_controls = Gtk.Box(spacing=8)
+            self.overlay_output = Gtk.ComboBoxText()
+            self.overlay_output.get_accessible().set_name("Overlay display")
+            self.refresh_overlay_outputs()
+            self.overlay_output.connect("changed", lambda *_: self.dismiss_overlay())
+            overlay_controls.pack_start(self.overlay_output, True, True, 0)
+            self.overlay_corner = Gtk.ComboBoxText()
+            for key, title in (
+                ("top-right", "Top right"), ("top-left", "Top left"),
+                ("bottom-right", "Bottom right"), ("bottom-left", "Bottom left"),
+            ):
+                self.overlay_corner.append(key, title)
+            self.overlay_corner.set_active_id("top-right")
+            self.overlay_corner.get_accessible().set_name("Overlay corner")
+            self.overlay_corner.connect("changed", lambda *_: self.dismiss_overlay())
+            overlay_controls.pack_start(self.overlay_corner, False, False, 0)
+            self.hide_overlay_button = button("_Hide overlay", lambda *_: self.dismiss_overlay())
+            self.hide_overlay_button.set_sensitive(False)
+            overlay_controls.pack_start(self.hide_overlay_button, False, False, 0)
+            body.pack_start(overlay_controls, False, False, 0)
+            self.overlay.display.connect("monitor-added", self.outputs_changed)
+            self.overlay.display.connect("monitor-removed", self.outputs_changed)
+
         self.price_controls = Gtk.Box(spacing=8)
         self.economy = Gtk.ComboBoxText()
         self.economy.append("none", "Select RotW realm")
@@ -222,6 +268,16 @@ class Companion:
         body.pack_start(self.price_controls, False, False, 0)
         self.price_status = label("", "status")
         body.pack_start(self.price_status, False, False, 0)
+        self.draft_status = label("", "status")
+        self.draft_status.set_no_show_all(True)
+        body.pack_start(self.draft_status, False, False, 0)
+        draft_actions = Gtk.Box(spacing=8)
+        self.open_draft_button = button("_Open on Stata.gg", self.open_draft)
+        self.resolve_button = button("_Clear draft status…", self.resolve_draft)
+        for action in (self.open_draft_button, self.resolve_button):
+            action.set_no_show_all(True)
+            draft_actions.pack_start(action, False, False, 0)
+        body.pack_start(draft_actions, False, False, 0)
 
         scroll = Gtk.ScrolledWindow()
         scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
@@ -256,7 +312,8 @@ class Companion:
             "live",
             [
                 sys.executable, "-B", str(SCRIPTS / "capture-portal.py"), "listen",
-                "--events", "--listing-preview", "--source", self.source.get_active_id(),
+                "--events", "--prepare-capture", "--listing-preview",
+                "--source", self.source.get_active_id(),
                 "--cli", str(self.cli),
             ],
             "Select the game display in the desktop source picker.",
@@ -292,7 +349,7 @@ class Companion:
         self.stopping = False
         self.status.set_text(status)
         try:
-            self.child = Child(argv, self.receive, self.finished)
+            self.child = Child(argv, self.receive, self.finished, control=mode == "live")
         except GLib.Error as error:
             self.mode = None
             self.status.set_text(error.message)
@@ -307,6 +364,9 @@ class Companion:
             if event == "armed":
                 self.status.set_text("Sharing is active. Hover over an item and press your COSMIC shortcut.")
             elif event == "capturing":
+                self.dismiss_overlay()
+                cleared = time.monotonic() - self.overlay_closed_at < 0.25
+                self.child.capture_ready(result["capture"], cleared)
                 self.status.set_text("Reading the current frame…")
                 self.message("Reading item")
             elif event == "capture_error":
@@ -314,7 +374,7 @@ class Companion:
                 self.message("Capture failed")
             else:
                 self.render(result.get("analysis", result))
-        except (ValueError, KeyError, TypeError, AttributeError):
+        except (GLib.Error, ValueError, KeyError, TypeError, AttributeError):
             self.status.set_text("The analyzer returned an invalid response.")
             self.message("Capture failed")
 
@@ -367,6 +427,43 @@ class Companion:
         status = "Sharing is active. Press your shortcut to capture again." if self.mode == "live" else "Screenshot analyzed locally."
         self.status.set_text(status)
         self.result.show_all()
+        self.show_overlay(item)
+
+    def refresh_overlay_outputs(self):
+        self.overlay_outputs = self.overlay.monitors()
+        self.overlay_output.remove_all()
+        self.overlay_output.append("off", "Overlay off")
+        for index, monitor in enumerate(self.overlay_outputs):
+            self.overlay_output.append(str(index), monitor_label(monitor))
+        self.overlay_output.set_active_id("off")
+
+    def outputs_changed(self, *_):
+        self.dismiss_overlay()
+        self.refresh_overlay_outputs()
+
+    def overlay_closed(self):
+        self.overlay_closed_at = time.monotonic()
+        self.hide_overlay_button.set_sensitive(False)
+
+    def dismiss_overlay(self):
+        if self.overlay is not None:
+            self.overlay.dismiss()
+
+    def show_overlay(self, item):
+        if self.overlay is None or self.mode != "live" or item is None:
+            return
+        output = self.overlay_output.get_active_id()
+        if output in (None, "off"):
+            return
+        try:
+            self.overlay.show(
+                self.overlay_outputs[int(output)], self.overlay_corner.get_active_id(),
+                item, self.overlay_seconds, self.overlay_closed,
+            )
+            self.hide_overlay_button.set_sensitive(True)
+        except (IndexError, GLib.Error, RuntimeError):
+            self.overlay_output.set_active_id("off")
+            self.status.set_text("Overlay unavailable. The item is shown in the companion.")
 
     def realm_changed(self, *_):
         self.clear_market()
@@ -397,19 +494,141 @@ class Companion:
 
             dialog = Gtk.Dialog(title="Listing preview", transient_for=self.window, modal=True)
             dialog.add_button("_Close", Gtk.ResponseType.CLOSE)
+            send = dialog.add_button("_Send draft", Gtk.ResponseType.ACCEPT)
+            dialog.set_default_response(Gtk.ResponseType.CLOSE)
+            selected_realm = self.economy.get_active_id()
+            send.set_sensitive(selected_realm in ECONOMIES and self.draft_process is None)
             body = dialog.get_content_area()
             body.set_spacing(12)
             body.set_border_width(16)
             body.add(label(draft["parse"]["name"], "heading"))
-            realm = ECONOMIES.get(self.economy.get_active_id())
-            body.add(label(realm[0] if realm else "Realm has not been selected", "status"))
+            realm = ECONOMIES.get(selected_realm)
+            body.add(label(realm[0] if realm else "Select a realm in the companion before sending.", "status"))
             body.add(Gtk.Image.new_from_pixbuf(pixbuf))
-            body.add(label(f"Tooltip crop · {draft['width']} × {draft['height']} px · Local preview", "status"))
+            body.add(label(f"Tooltip crop · {draft['width']} × {draft['height']} px", "status"))
+            body.add(label(
+                "Send draft uploads this crop and the recognized item to Stata.gg. "
+                "Confirm the listing separately on the site.", "status"
+            ))
             dialog.show_all()
-            dialog.run()
+            response = dialog.run()
             dialog.destroy()
+            if response == Gtk.ResponseType.ACCEPT:
+                if draft is not self.listing_preview or selected_realm != self.economy.get_active_id():
+                    self.show_draft_status("The selected item or realm changed. Open the preview again.")
+                else:
+                    self.send_draft(draft, selected_realm)
         except (GLib.Error, ValueError, KeyError, TypeError):
             self.price_status.set_text("Listing preview could not be opened.")
+
+    def show_draft_status(self, message, *, review=None, url=None):
+        self.draft_status.set_text(message)
+        self.draft_status.show()
+        self.draft_review = review
+        self.draft_url = url
+        self.open_draft_button.set_visible(url is not None)
+        self.resolve_button.set_visible(review is not None)
+
+    def send_draft(self, draft, realm):
+        if realm not in ECONOMIES or self.draft_process is not None or self.closing:
+            return
+        _, mode, ladder = ECONOMIES[realm]
+        identity = {
+            "parse": draft["parse"],
+            "economy": {"mode": mode, "ladder": ladder, "game": "rotw"},
+        }
+        payload = {**identity, "lines": draft["lines"], "crop_webp": draft["crop_webp"]}
+        self.run_draft_command("draft", payload, identity)
+
+    def run_draft_command(self, command, payload, identity):
+        if self.draft_process is not None or self.closing:
+            return
+        try:
+            self.draft_process = Gio.Subprocess.new(
+                [sys.executable, "-B", str(SCRIPTS / "stata-account.py"), command],
+                Gio.SubprocessFlags.STDIN_PIPE | Gio.SubprocessFlags.STDOUT_PIPE | Gio.SubprocessFlags.STDERR_PIPE,
+            )
+        except GLib.Error as error:
+            self.show_draft_status(error.message, review=identity if command == "resolve-draft" else None)
+            return
+        self.show_draft_status("Sending draft…" if command == "draft" else "Clearing draft status…")
+        self.draft_process.communicate_utf8_async(
+            json.dumps(payload), None, self.draft_finished, (command, identity)
+        )
+
+    def draft_finished(self, process, result, context):
+        self.draft_process = None
+        if self.closing:
+            return
+        command, identity = context
+        try:
+            _, output, errors = process.communicate_utf8_finish(result)
+            if not process.get_successful():
+                detail = errors.strip()
+                if command == "draft":
+                    detail = detail or "Draft delivery could not be confirmed. Check Stata.gg before sending again."
+                self.show_draft_status(detail or "Draft status could not be cleared.", review=identity)
+                return
+            reply = json.loads(output)
+            status = reply["status"]
+            if status == "accepted":
+                target = urlsplit(reply.get("confirm_url") or "")
+                url = reply["confirm_url"] if target.scheme == "https" and target.netloc == "stata.gg" else "https://stata.gg"
+                self.show_draft_status(
+                    "Draft received. Open Stata.gg to review and confirm the listing.",
+                    review=identity, url=url,
+                )
+            elif status in {"uncertain", "already_uncertain", "already_accepted"}:
+                text = (
+                    "This item already has a sent draft. Review it on Stata.gg."
+                    if status == "already_accepted"
+                    else "Draft delivery is uncertain. Check Stata.gg before sending again."
+                )
+                self.show_draft_status(text, review=identity, url="https://stata.gg")
+            elif status == "throttled":
+                self.show_draft_status(
+                    f"Stata.gg rate limited draft submission. Try again in {reply['retry_after']} seconds."
+                )
+            elif status == "rejected":
+                code = reply["http_status"]
+                self.show_draft_status(f"Stata.gg refused the draft (HTTP {code}).")
+            elif status == "signed_out":
+                self.show_draft_status("Pair first with scripts/stata-account.py pair.")
+            elif status == "resolved":
+                self.show_draft_status("Draft status cleared. Open the preview if you want to send a new draft.")
+            else:
+                raise ValueError("unexpected draft status")
+        except (GLib.Error, ValueError, KeyError, TypeError):
+            self.show_draft_status(
+                "Draft status could not be confirmed. Check Stata.gg before sending again.",
+                review=identity, url="https://stata.gg",
+            )
+
+    def open_draft(self, *_):
+        if self.draft_url:
+            try:
+                Gtk.show_uri_on_window(self.window, self.draft_url, Gdk.CURRENT_TIME)
+            except GLib.Error:
+                self.draft_status.set_text("The browser did not open. Visit stata.gg to review drafts.")
+
+    def resolve_draft(self, *_):
+        identity = self.draft_review
+        if identity is None or self.draft_process is not None:
+            return
+        dialog = Gtk.MessageDialog(
+            transient_for=self.window, modal=True, message_type=Gtk.MessageType.QUESTION,
+            buttons=Gtk.ButtonsType.CANCEL, text="Clear this item’s draft status?"
+        )
+        dialog.format_secondary_text(
+            "Check your drafts and listings on Stata.gg first. Clearing local status lets you "
+            "send a new draft and could create a duplicate if an earlier draft exists."
+        )
+        dialog.add_button("I checked · _Clear status", Gtk.ResponseType.ACCEPT)
+        dialog.set_default_response(Gtk.ResponseType.CANCEL)
+        response = dialog.run()
+        dialog.destroy()
+        if response == Gtk.ResponseType.ACCEPT and identity is self.draft_review:
+            self.run_draft_command("resolve-draft", identity, identity)
 
     def lookup_command(self):
         if self.price_item is not None:
@@ -545,6 +764,7 @@ class Companion:
         return f"{kind} · {len(asks)} asking · {len(sales)} sold"
 
     def stop(self, *_):
+        self.dismiss_overlay()
         if self.child is not None and not self.stopping:
             self.stopping = True
             self.status.set_text("Stopping capture…")
@@ -552,6 +772,7 @@ class Companion:
             self.child.stop()
 
     def finished(self, success, error):
+        self.dismiss_overlay()
         mode = self.mode
         self.child = None
         self.mode = None
@@ -571,8 +792,11 @@ class Companion:
 
     def close(self, *_):
         self.closing = True
+        self.dismiss_overlay()
         if self.lookup_process is not None:
             self.lookup_process.send_signal(signal.SIGINT)
+        if self.draft_process is not None:
+            self.draft_process.send_signal(signal.SIGINT)
         if self.child is None:
             self.window.destroy()
         else:
@@ -584,14 +808,17 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("png", nargs="?", type=Path)
     parser.add_argument("--cli", type=Path, default=DEFAULT_CLI)
+    parser.add_argument("--overlay-seconds", type=int, default=6)
     options = parser.parse_args()
+    if not 1 <= options.overlay_seconds <= 60:
+        parser.error("--overlay-seconds must be 1–60")
     started, _ = Gtk.init_check()
     if not started:
         parser.exit(1, "companion: open this command in your graphical desktop session\n")
     provider = Gtk.CssProvider()
     provider.load_from_data(STYLE.encode())
     Gtk.StyleContext.add_provider_for_screen(Gdk.Screen.get_default(), provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
-    companion = Companion(options.cli.resolve())
+    companion = Companion(options.cli.resolve(), options.overlay_seconds)
     companion.window.show_all()
     if options.png is not None:
         companion.analyze_file(options.png.resolve())

@@ -868,7 +868,7 @@ pub async fn submit_draft_once(config: &Config, listing: &Listing) -> Result<Dra
             }).map(|target| target.to_string());
             DraftSubmission::Accepted { id, confirm_url }
         }
-        Attempt::Done(Outcome::Refused { status, .. }) if (400..500).contains(&status) =>
+        Attempt::Done(Outcome::Refused { status, .. }) if (400..500).contains(&status) && status != 409 =>
             DraftSubmission::Rejected { status },
         Attempt::Later { wait, .. } => DraftSubmission::RateLimited { retry_after: wait },
         _ => DraftSubmission::Uncertain,
