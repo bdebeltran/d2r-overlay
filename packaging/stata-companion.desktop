@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Stata.gg Companion
+Comment=Recognize Diablo II item tooltips and check Stata.gg values
+Exec=stata-companion
+TryExec=stata-companion
+Icon=stata-companion
+Terminal=false
+Categories=Game;

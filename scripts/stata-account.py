@@ -18,10 +18,11 @@ gi.require_version("Secret", "1")
 from gi.repository import Gio, GLib, Secret
 
 from capture_control import socket_path
+from runtime_paths import runtime_binary
 import listing_state
 
 SITE = "https://stata.gg"
-TRANSPORT = Path(__file__).resolve().parents[1] / "target/debug/stata-account-transport"
+TRANSPORT = runtime_binary("stata-account-transport")
 
 
 class Credentials:

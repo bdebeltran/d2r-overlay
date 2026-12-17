@@ -45,12 +45,7 @@ fn run() -> Result<(), Box<dyn Error>> {
             return Err(USAGE.into());
         }
     }
-    let assets = assets.unwrap_or_else(|| {
-        Path::new(env!("CARGO_MANIFEST_DIR"))
-            .parent()
-            .expect("the CLI crate has a workspace parent")
-            .to_owned()
-    });
+    let assets = assets.map_or_else(default_assets, Ok)?;
 
     let image = if input.as_os_str() == "-" {
         const MAX_PNG_BYTES: u64 = 64 * 1024 * 1024;
@@ -110,6 +105,28 @@ fn run() -> Result<(), Box<dyn Error>> {
     serde_json::to_writer(&mut stdout, &document)?;
     writeln!(stdout)?;
     Ok(())
+}
+
+fn default_assets() -> Result<PathBuf, Box<dyn Error>> {
+    let executable = std::env::current_exe()?;
+    if let Some(root) = executable.parent().and_then(Path::parent) {
+        let installed = root.join("assets");
+        if installed.is_dir() {
+            return Ok(installed);
+        }
+    }
+    let working_dir = std::env::current_dir()?;
+    executable
+        .ancestors()
+        .skip(1)
+        .chain(std::iter::once(working_dir.as_path()))
+        .find(|dir| {
+            dir.join("Cargo.toml").is_file()
+                && dir.join("ocr.onnx").is_file()
+                && dir.join("tooltip.onnx").is_file()
+        })
+        .map(Path::to_owned)
+        .ok_or_else(|| "cannot find the recognition assets; pass --assets <directory>".into())
 }
 
 fn listing_preview(

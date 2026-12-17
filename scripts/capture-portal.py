@@ -13,6 +13,7 @@ import time
 import uuid
 
 from capture_control import Receiver, send_trigger
+from runtime_paths import runtime_binary
 
 import gi
 
@@ -312,7 +313,7 @@ def main():
     parser.add_argument("--count", type=int, help="maximum capture attempts (default: one in timed mode)")
     parser.add_argument("--interval", type=float, default=5)
     parser.add_argument("--frame-timeout", type=float, default=5)
-    parser.add_argument("--cli", type=Path, default=Path(__file__).resolve().parents[1] / "target/debug/stata-cli")
+    parser.add_argument("--cli", type=Path, default=runtime_binary("stata-cli"))
     args = parser.parse_args()
     args.cli = args.cli.resolve()
     if args.prepare_capture and (args.mode != "listen" or not args.events):

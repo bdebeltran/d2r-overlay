@@ -17,10 +17,10 @@ gi.require_version("Gdk", "3.0")
 gi.require_version("GdkPixbuf", "2.0")
 from gi.repository import Gdk, GdkPixbuf, Gio, GLib, Gtk
 
+from runtime_paths import SCRIPTS, pairing_command, runtime_binary
 from wayland_overlay import Overlay, monitor_label
 
-SCRIPTS = Path(__file__).resolve().parent
-DEFAULT_CLI = SCRIPTS.parent / "target/debug/stata-cli"
+DEFAULT_CLI = runtime_binary("stata-cli")
 ECONOMIES = {
     "sc-ladder": ("SC Ladder", "softcore", True),
     "sc-nonladder": ("SC Non-Ladder", "softcore", False),
@@ -593,7 +593,7 @@ class Companion:
                 code = reply["http_status"]
                 self.show_draft_status(f"Stata.gg refused the draft (HTTP {code}).")
             elif status == "signed_out":
-                self.show_draft_status("Pair first with scripts/stata-account.py pair.")
+                self.show_draft_status(f"Pair first with {pairing_command()}.")
             elif status == "resolved":
                 self.show_draft_status("Draft status cleared. Open the preview if you want to send a new draft.")
             else:
@@ -719,7 +719,7 @@ class Companion:
                 text = f"Rate limited. Try again in {delay} seconds."
             else:
                 text = {
-                    "signed_out": "Pair first with scripts/stata-account.py pair.",
+                    "signed_out": f"Pair first with {pairing_command()}.",
                     "unauthorized": "Pairing expired or was revoked. Sign out, then pair again.",
                     "no_currency_value": "Stata.gg has no currency value for this item and realm.",
                     "no_estimate": "Stata.gg has no rune estimate for this item.",

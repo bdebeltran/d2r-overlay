@@ -1,0 +1,11 @@
+Stata.gg Companion for Pop!_OS 24.04
+
+Launch Stata.gg Companion from the desktop menu or run stata-companion.
+The capture shortcut command is /usr/bin/stata-capture trigger.
+Use stata-account status, pair or sign-out to manage the desktop keyring entry.
+The optional Wayland panel uses gtk-layer-shell and the PyGObject Cairo binding.
+The companion also supports local PNG analysis without the overlay.
+
+Package builds use the corresponding repository checkout and scripts/build-deb.sh.
+The Linux package contains the GTK companion and the bundled recognition models.
+See LICENSE and the third-party notices for licensing.

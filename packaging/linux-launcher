@@ -1,0 +1,12 @@
+#!/bin/sh
+set -eu
+
+command_name=${0##*/}
+bundle=$(dirname "$(readlink -f -- "$0")")
+case "$command_name" in
+    stata-companion) exec /usr/bin/python3 -B "$bundle/scripts/companion.py" "$@" ;;
+    stata-capture) exec /usr/bin/python3 -B "$bundle/scripts/capture-portal.py" "$@" ;;
+    stata-account) exec /usr/bin/python3 -B "$bundle/scripts/stata-account.py" "$@" ;;
+    stata-analyze) exec "$bundle/bin/stata-cli" "$@" ;;
+    *) printf 'Unknown Stata.gg Companion command: %s\n' "$command_name" >&2; exit 2 ;;
+esac
