@@ -23,6 +23,7 @@ window.overlay { background-color: transparent; }
 .overlay label { color: #eee5d6; }
 .overlay .title { color: #f5cd88; font-family: serif; font-size: 21px; }
 .overlay .meta { color: #c8b59a; }
+.overlay .price { color: #f5cd88; font-weight: bold; }
 """
 
 DEMO = {
@@ -83,10 +84,13 @@ def make_panel(layer, monitor, corner, item, input_region):
     metadata = " · ".join(item[key] for key in ("rarity", "base_item") if item.get(key))
     if metadata:
         card.add(text_row(metadata[:120], "meta"))
+    price = text_row("", "price")
+    price.set_no_show_all(True)
+    card.add(price)
     for modifier in item.get("stats", [])[:4]:
         card.add(text_row(modifier[:160]))
     window.add(card)
-    return window
+    return window, price
 
 
 class Overlay:
@@ -108,6 +112,7 @@ class Overlay:
         self.region = cairo.Region()
         self.display = Gdk.Display.get_default()
         self.window = None
+        self.price = None
         self.monitor = None
         self.timer = None
         self.provider = Gtk.CssProvider()
@@ -123,12 +128,22 @@ class Overlay:
         self.dismiss()
         if monitor not in self.monitors():
             raise RuntimeError("The selected overlay display is unavailable.")
-        window = make_panel(self.layer, monitor, corner, item, self.region)
+        window, self.price = make_panel(self.layer, monitor, corner, item, self.region)
         self.window = window
         self.monitor = monitor
         window.connect("destroy", self._closed, on_closed)
         window.show_all()
-        self.timer = GLib.timeout_add(duration * 1000, self._timeout)
+        self.duration_ms = duration * 1000
+        self.timer = GLib.timeout_add(self.duration_ms, self._timeout)
+
+    def set_price(self, text, *, keep_visible=False):
+        if self.price is None:
+            return
+        self.price.set_text(text[:160])
+        self.price.set_visible(bool(text))
+        if keep_visible and self.timer is not None:
+            GLib.source_remove(self.timer)
+            self.timer = GLib.timeout_add(self.duration_ms, self._timeout)
 
     def _timeout(self):
         self.timer = None
@@ -140,6 +155,7 @@ class Overlay:
             GLib.source_remove(self.timer)
             self.timer = None
         self.window = None
+        self.price = None
         self.monitor = None
         if on_closed:
             on_closed()

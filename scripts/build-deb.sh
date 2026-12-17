@@ -9,7 +9,7 @@ if [[ "$architecture" != amd64 ]]; then
     printf 'This package targets amd64. Found %s.\n' "$architecture" >&2
     exit 1
 fi
-version="${STATA_DEB_VERSION:-0.2.0~cosmic1}"
+version="${STATA_DEB_VERSION:-0.2.0~cosmic2}"
 dpkg --validate-version "$version"
 
 cargo_flags=()
