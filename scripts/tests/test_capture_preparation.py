@@ -2,9 +2,11 @@ import importlib.util
 import os
 from pathlib import Path
 import sys
+import tempfile
 import time
+from types import SimpleNamespace
 import unittest
-from unittest.mock import Mock, call
+from unittest.mock import Mock, call, patch
 
 SCRIPTS = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(SCRIPTS))
@@ -55,6 +57,67 @@ class CapturePreparationTests(unittest.TestCase):
     def test_missing_acknowledgement_times_out(self):
         with self.assertRaises(TimeoutError):
             self.wait_for_reply(b"")
+
+
+class PortalLifecycleTests(unittest.TestCase):
+    def test_canceled_picker_closes_session(self):
+        bus = Mock()
+        reply = Mock()
+        reply.unpack.return_value = ("/org/freedesktop/portal/desktop/request/1_1/d2r_test",)
+        bus.get_unique_name.return_value = ":1.1"
+        bus.call_sync.return_value = reply
+        params = portal.GLib.Variant("(ua{sv})", (1, {}))
+
+        def cancel_picker():
+            callback = bus.signal_subscribe.call_args.args[-1]
+            callback(None, None, None, None, None, params)
+
+        with (
+            patch.object(portal.Gio, "bus_get_sync", return_value=bus),
+            patch.object(portal, "token", return_value="d2r_test"),
+            patch.object(portal, "dispatch", side_effect=cancel_picker),
+            patch.object(portal.time, "sleep"),
+        ):
+            with self.assertRaisesRegex(RuntimeError, "canceled in the source picker"):
+                with portal.Portal() as session:
+                    session.session = "/org/freedesktop/portal/desktop/session/1_1/test"
+                    session.request("Start", "(osa{sv})", session.session, "")
+
+        bus.signal_unsubscribe.assert_called_once()
+        self.assertEqual(bus.call_sync.call_args.args[1:4], (session.session, portal.SESSION, "Close"))
+
+    def test_portal_revocation_discards_pending_capture_and_releases_socket(self):
+        args = SimpleNamespace(events=True, source="monitor", count=1)
+        pipeline = Mock()
+        bus = Mock()
+        with (
+            tempfile.TemporaryDirectory() as runtime,
+            patch.dict(os.environ, {"XDG_RUNTIME_DIR": runtime}),
+            patch.object(portal.Gio, "bus_get_sync", return_value=bus),
+            patch.object(portal, "dispatch"),
+            patch.object(portal, "emit_event") as emit,
+            patch.object(portal, "analyze") as analyze,
+        ):
+            def revoke_after_trigger(_args, _event, **_fields):
+                self.assertEqual(portal.send_trigger(), "accepted")
+                session.closed = True
+
+            emit.side_effect = revoke_after_trigger
+            with self.assertRaisesRegex(RuntimeError, "Screen sharing ended"):
+                with portal.Receiver().listen() as receiver, portal.Portal() as session:
+                    session.session = "/org/freedesktop/portal/desktop/session/1_1/test"
+                    portal.capture_loop(
+                        pipeline, session.check_open, args, receiver,
+                        geometry={"position": (-1920, 0), "size": (1920, 1080)},
+                    )
+
+            emit.assert_called_once_with(
+                args, "armed", source="monitor", position=(-1920, 0), size=(1920, 1080),
+            )
+            analyze.assert_not_called()
+            bus.call_sync.assert_not_called()
+            with self.assertRaisesRegex(RuntimeError, "unavailable"):
+                portal.send_trigger()
 
 
 if __name__ == "__main__":

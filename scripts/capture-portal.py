@@ -135,13 +135,15 @@ class Portal:
         streams = self.request("Start", "(osa{sv})", self.session, "")["streams"]
         if len(streams) != 1:
             raise RuntimeError(f"Expected one selected source, got {len(streams)}")
-        node, _metadata = streams[0]
+        node, metadata = streams[0]
         reply, fd_list = self.bus.call_with_unix_fd_list_sync(
             DEST, DESKTOP, SCREENCAST, "OpenPipeWireRemote",
             GLib.Variant("(oa{sv})", (self.session, {})), GLib.VariantType("(h)"),
             Gio.DBusCallFlags.NONE, 5000, None, None,
         )
-        return node, fd_list.get(reply.unpack()[0])
+        return node, fd_list.get(reply.unpack()[0]), {
+            key: metadata[key] for key in ("position", "size") if key in metadata
+        }
 
 
 @contextmanager
@@ -245,7 +247,7 @@ def wait_for_preparation(sequence, check, control=None, timeout=3):
     raise TimeoutError("Companion did not confirm the overlay was hidden. Capture skipped.")
 
 
-def capture_loop(pipeline, check, args, receiver):
+def capture_loop(pipeline, check, args, receiver, geometry=None):
     if receiver is None:
         print(
             f"Sharing started. Hover over an item. First capture in {args.delay:g}s.",
@@ -261,7 +263,7 @@ def capture_loop(pipeline, check, args, receiver):
         return
 
     receiver.arm()
-    emit_event(args, "armed", source=args.source)
+    emit_event(args, "armed", source=args.source, **(geometry or {}))
     print("Capture armed. Trigger a frame from your shortcut. Ctrl+C stops sharing.",
           file=sys.stderr, flush=True)
     sequence = 0
@@ -289,7 +291,7 @@ def run(args):
     control = Receiver().listen() if args.mode == "listen" else nullcontext()
     with control as receiver, Portal() as portal:
         print(f"Choose the D2R {args.source} in the COSMIC source picker.", file=sys.stderr, flush=True)
-        node, fd = portal.open(args.source)
+        node, fd, geometry = portal.open(args.source)
         try:
             description = f"pipewiresrc fd={fd} path={node} always-copy=true ! {PIPELINE_TAIL}"
             with active_pipeline(description) as pipeline:
@@ -297,7 +299,7 @@ def run(args):
                     portal.check_open()
                     check_pipeline(pipeline)
 
-                capture_loop(pipeline, check, args, receiver)
+                capture_loop(pipeline, check, args, receiver, geometry)
         finally:
             os.close(fd)
 
