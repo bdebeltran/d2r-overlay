@@ -175,7 +175,7 @@ class Companion:
         self.overlay_seconds = overlay_seconds
         self.child = None
         self.mode = None
-        self.stopping = False
+        self.stopping = None
         self.closing = False
         self.got_result = False
         self.price_item = None
@@ -190,6 +190,8 @@ class Companion:
         self.lookup_process = None
         self.auto_price_generation = None
         self.lookup_blocked_until = {}
+        self.display = Gdk.Display.get_default()
+        self.capture_monitor = None
         self.overlay = None
         self.overlay_outputs = []
         self.overlay_closed_at = float("-inf")
@@ -250,8 +252,8 @@ class Companion:
             self.hide_overlay_button.set_sensitive(False)
             overlay_controls.pack_start(self.hide_overlay_button, False, False, 0)
             body.pack_start(overlay_controls, False, False, 0)
-            self.overlay.display.connect("monitor-added", self.outputs_changed)
-            self.overlay.display.connect("monitor-removed", self.outputs_changed)
+            self.display.connect("monitor-added", self.outputs_changed)
+        self.display.connect("monitor-removed", self.monitor_removed)
 
         self.price_controls = Gtk.Box(spacing=8)
         self.economy = Gtk.ComboBoxText()
@@ -355,7 +357,7 @@ class Companion:
             return
         self.mode = mode
         self.got_result = False
-        self.stopping = False
+        self.stopping = None
         self.status.set_text(status)
         try:
             self.child = Child(argv, self.receive, self.finished, control=mode == "live")
@@ -371,6 +373,7 @@ class Companion:
             result = json.loads(line)
             event = result.get("event")
             if event == "armed":
+                self.capture_monitor = self.find_capture_monitor(result.get("position"))
                 self.status.set_text("Sharing is active. Hover over an item and press your COSMIC shortcut.")
             elif event == "capturing":
                 self.dismiss_overlay()
@@ -456,6 +459,29 @@ class Companion:
     def outputs_changed(self, *_):
         self.dismiss_overlay()
         self.refresh_overlay_outputs()
+
+    def find_capture_monitor(self, position):
+        if position is None or self.source.get_active_id() != "monitor":
+            return None
+        matches = []
+        for index in range(self.display.get_n_monitors()):
+            monitor = self.display.get_monitor(index)
+            geometry = monitor.get_geometry()
+            if position == [geometry.x, geometry.y]:
+                matches.append(monitor)
+        return matches[0] if len(matches) == 1 else None
+
+    def monitor_removed(self, display, monitor):
+        if self.overlay is not None:
+            self.outputs_changed(display, monitor)
+        if (
+            self.mode == "live"
+            and self.source.get_active_id() == "monitor"
+            and (self.capture_monitor is None or self.capture_monitor == monitor)
+        ):
+            # If the portal omitted the origin or mirrored outputs share it, the
+            # companion cannot tell whether the removed monitor was the source.
+            self.stop(status="Display disconnected. Start sharing to pick a display again.")
 
     def overlay_closed(self):
         self.auto_price_generation = None
@@ -821,10 +847,10 @@ class Companion:
         content.show_all()
         return f"{kind} · {len(asks)} asking · {len(sales)} sold"
 
-    def stop(self, *_):
+    def stop(self, *_, status="Sharing stopped."):
         self.dismiss_overlay()
         if self.child is not None and not self.stopping:
-            self.stopping = True
+            self.stopping = status
             self.status.set_text("Stopping capture…")
             self.controls()
             self.child.stop()
@@ -834,18 +860,19 @@ class Companion:
         mode = self.mode
         self.child = None
         self.mode = None
+        self.capture_monitor = None
         if self.closing:
             self.window.destroy()
             return
         if self.stopping:
-            self.status.set_text("Sharing stopped.")
+            self.status.set_text(self.stopping)
             self.message("No item captured")
         elif not success or (mode == "file" and not self.got_result):
             self.status.set_text(error or "The analyzer exited without a result.")
             self.message("Analysis unavailable" if mode == "file" else "Screen sharing ended")
         elif mode == "live":
             self.status.set_text("Sharing stopped.")
-        self.stopping = False
+        self.stopping = None
         self.controls()
 
     def close(self, *_):
