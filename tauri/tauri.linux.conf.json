@@ -1,0 +1,19 @@
+{
+  "productName": "Stata.gg Companion",
+  "app": {
+    "windows": [
+      {
+        "label": "main",
+        "title": "Stata.gg Companion",
+        "url": "linux.html",
+        "width": 640,
+        "height": 560,
+        "minWidth": 360,
+        "minHeight": 320
+      }
+    ]
+  },
+  "bundle": {
+    "icon": ["icons/icon.png"]
+  }
+}

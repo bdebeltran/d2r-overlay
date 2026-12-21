@@ -77,6 +77,17 @@ check_package() {
     for command in stata-companion stata-account stata-capture stata-analyze; do
         "$command" --help >/dev/null
     done
+    if dpkg-deb --field "$archive" Depends | grep -q libwebkit2gtk-4.1-0; then
+        test "$(readlink -f /usr/bin/stata-companion-tauri)" = /usr/lib/stata-companion/bin/stata-overlay
+        test -x /usr/lib/stata-companion/bin/stata-overlay
+        ! ldd /usr/lib/stata-companion/bin/stata-overlay | grep 'not found'
+        # Some base images omit /usr/share/doc files at install time.
+        dpkg-deb --fsys-tarfile "$archive" |
+            tar -xOf - ./usr/share/doc/stata-companion/THIRD-PARTY-NOTICES-rust-linux.txt > "$test_root/tauri-notices.txt"
+        grep -q '^tauri [0-9]' "$test_root/tauri-notices.txt"
+    else
+        ! command -v stata-companion-tauri >/dev/null
+    fi
     stata-analyze analyze blank.png |
         /usr/bin/python3 -B -c 'import json,sys; assert json.load(sys.stdin)["outcome"] == "no_tooltip"'
     xvfb-run -a /usr/bin/python3 -B - <<'PY'
@@ -124,7 +135,7 @@ apt_quiet install --allow-downgrades /release/older.deb
 check_package "$OLD_VERSION" /release/older.deb
 apt_quiet purge stata-companion
 test "$(sha256sum "$marker")" = "$marker_hash"
-for command in stata-companion stata-account stata-capture stata-analyze; do
+for command in stata-companion stata-account stata-capture stata-analyze stata-companion-tauri; do
     ! command -v "$command" >/dev/null
 done
 test ! -e /usr/share/applications/stata-companion.desktop

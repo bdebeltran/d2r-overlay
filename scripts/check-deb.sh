@@ -17,11 +17,19 @@ dpkg-deb --extract "$archive" "$stage"
 
 commands="$stage/usr/bin"
 bundle="$stage/usr/lib/stata-companion"
+notice="$stage/usr/share/doc/stata-companion/THIRD-PARTY-NOTICES-rust-linux.txt"
+if [[ -e "$notice" ]]; then test -s "$notice"; fi
 cd "$work"
 for command in stata-companion stata-capture stata-account stata-analyze; do
     "$commands/$command" --help > /dev/null
 done
-for binary in "$bundle/bin/stata-cli" "$bundle/bin/stata-account-transport"; do
+binaries=("$bundle/bin/stata-cli" "$bundle/bin/stata-account-transport")
+if [[ -e "$commands/stata-companion-tauri" ]]; then
+    [[ "$(readlink -f -- "$commands/stata-companion-tauri")" == "$bundle/bin/stata-overlay" ]]
+    grep -q '^tauri [0-9]' "$notice"
+    binaries+=("$bundle/bin/stata-overlay")
+fi
+for binary in "${binaries[@]}"; do
     if ldd "$binary" | grep -q 'not found'; then
         printf 'Unresolved shared library in %s\n' "$binary" >&2
         exit 1

@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Stata.gg Companion</title>
+  <link rel="stylesheet" href="base.css">
+  <link rel="stylesheet" href="skins/horadric.css">
+  <link rel="stylesheet" href="linux.css">
+  <script src="linux.js" defer></script>
+</head>
+<body data-skin="horadric">
+  <main>
+    <div class="controls">
+      <label for="source">Capture source</label>
+      <select id="source" disabled>
+        <option value="monitor">Monitor</option>
+        <option value="window">Game window</option>
+      </select>
+      <button class="tab on" id="start" disabled>Start sharing</button>
+      <button class="tab" id="stop" disabled>Stop</button>
+      <button class="tab" id="open" disabled>Open PNG</button>
+      <input id="png" type="file" accept=".png,image/png" hidden>
+    </div>
+    <p id="status" role="status">Starting companion…</p>
+    <article id="result" aria-label="Item details" hidden>
+      <h1 id="item-name"></h1>
+      <p id="item-base"></p>
+      <dl id="item-facts"></dl>
+      <ul id="item-stats"></ul>
+    </article>
+  </main>
+</body>
+</html>

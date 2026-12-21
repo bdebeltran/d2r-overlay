@@ -3,7 +3,7 @@ name: Validate companion and Windows overlay
 on:
   pull_request:
   push:
-    branches: [main]
+    branches: [main, 'validation/**']
   workflow_dispatch:
 
 permissions:
@@ -23,7 +23,9 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y build-essential pkg-config libssl-dev desktop-file-utils \
-            python3-gi gir1.2-gtk-3.0 gir1.2-gstreamer-1.0 gir1.2-secret-1
+            python3-gi gir1.2-gtk-3.0 gir1.2-gstreamer-1.0 gir1.2-secret-1 \
+            libwebkit2gtk-4.1-dev libxdo-dev librsvg2-dev dbus-daemon \
+            gstreamer1.0-plugins-base gstreamer1.0-plugins-good
           rustup toolchain install 1.98.1 --profile minimal
           rustup override set 1.98.1
       - name: Test Linux code
@@ -33,8 +35,21 @@ jobs:
           desktop-file-validate packaging/stata-companion.desktop
       - name: Build and check the Debian package
         run: |
-          bash scripts/build-deb.sh
+          bash scripts/build-deb.sh --with-tauri
           bash scripts/check-deb.sh "target/packages/stata-companion_${STATA_DEB_VERSION}_amd64.deb"
+          git archive --format=tar.gz --prefix=stata-companion/ --output=target/packages/stata-companion-source.tar.gz HEAD
+          (cd target/packages && sha256sum stata-companion-source.tar.gz > stata-companion-source.tar.gz.sha256)
+      - name: Upload the Linux package and corresponding source
+        uses: actions/upload-artifact@v7
+        with:
+          name: stata-companion-linux-${{ github.sha }}
+          path: |
+            target/packages/stata-companion_${{ env.STATA_DEB_VERSION }}_amd64.deb
+            target/packages/stata-companion_${{ env.STATA_DEB_VERSION }}_amd64.deb.sha256
+            target/packages/stata-companion-source.tar.gz
+            target/packages/stata-companion-source.tar.gz.sha256
+          if-no-files-found: error
+          compression-level: 0
 
   windows:
     runs-on: windows-2025
@@ -49,5 +64,5 @@ jobs:
           rustup override set 1.98.1-x86_64-pc-windows-msvc
       - name: Test shared code on Windows
         run: cargo test --locked -p bazar-core -p reader -p stata-analysis -p stata-quote -p stata-cli -p stata-client
-      - name: Check the Windows desktop
-        run: cargo check --locked -p stata-overlay
+      - name: Build the Windows desktop
+        run: cargo build --locked -p stata-overlay --features custom-protocol

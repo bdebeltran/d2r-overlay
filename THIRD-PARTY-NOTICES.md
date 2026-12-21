@@ -9,6 +9,19 @@ licence. Both downloads carry the same files; the setup also carries its install
 The parts that are not Rust crates come first. The Rust crates the exe links, their licence texts and the
 panel's fonts are listed in the sections below.
 
+## Linux companion packages
+
+The amd64 Debian package contains the local models, catalog, GTK companion and its bundled Rust
+executables. The Linux analyzer uses the ONNX Runtime build described below. The model, game-data
+and icon notices also apply to this package. The `--with-tauri` build includes the WebKitGTK
+companion and its embedded frontend and fonts. GTK, PyGObject, GStreamer and WebKitGTK are
+supplied by the system package manager, which provides their own copyright files.
+
+The Debian build collects the Rust crate versions and accompanying license files in
+`THIRD-PARTY-NOTICES-rust-linux.txt` beside this notice. The DirectML, Visual C++, WebView2 and
+NSIS notices below describe the Windows downloads. Use the source revision and build script
+identified for the relevant Linux package when reproducing it.
+
 ## Components that are not crates
 
 ### ONNX Runtime 1.24.2 (Microsoft)

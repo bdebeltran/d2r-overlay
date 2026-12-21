@@ -13,19 +13,25 @@ version="${STATA_DEB_VERSION:-0.2.0~cosmic2}"
 dpkg --validate-version "$version"
 
 cargo_flags=()
-if [[ ${1:-} == --offline ]]; then
-    cargo_flags+=(--offline)
+with_tauri=false
+notice_flags=()
+while [[ $# != 0 ]]; do
+    case "$1" in
+        --offline) cargo_flags+=(--offline) ;;
+        --with-tauri) with_tauri=true; notice_flags=(--with-tauri) ;;
+        *) printf 'Usage: bash scripts/build-deb.sh [--offline] [--with-tauri]\n' >&2; exit 2 ;;
+    esac
     shift
-fi
-if [[ $# != 0 ]]; then
-    printf 'Usage: bash scripts/build-deb.sh [--offline]\n' >&2
-    exit 2
-fi
+done
 
 # Keep the package tooling independent of the developer's Cargo target overrides.
 build_dir="$repo_dir/target/deb-build"
 CARGO_TARGET_DIR="$build_dir" cargo build --locked --release "${cargo_flags[@]}" \
     --package stata-cli --package stata-client --bin stata-cli --bin stata-account-transport
+if $with_tauri; then
+    CARGO_TARGET_DIR="$build_dir" cargo build --locked --release "${cargo_flags[@]}" \
+        --package stata-overlay --features custom-protocol
+fi
 
 output_dir="$repo_dir/target/packages"
 install -d "$output_dir"
@@ -42,6 +48,12 @@ install -m755 packaging/linux-launcher "$bundle/launch"
 for command in stata-companion stata-capture stata-account stata-analyze; do
     ln -s ../lib/stata-companion/launch "$stage/usr/bin/$command"
 done
+tauri_depends=""
+if $with_tauri; then
+    install -m755 "$build_dir/release/stata-overlay" "$bundle/bin/"
+    ln -s ../lib/stata-companion/bin/stata-overlay "$stage/usr/bin/stata-companion-tauri"
+    tauri_depends=", libwebkit2gtk-4.1-0"
+fi
 
 # Copy only runtime sources and data. Test scripts, worktree state and credentials stay out.
 install -m644 scripts/{capture-portal,capture_control,companion,listing_state,runtime_paths,stata-account,wayland_overlay}.py "$bundle/scripts/"
@@ -52,6 +64,8 @@ install -m644 tauri/icons/stata.svg "$stage/usr/share/icons/hicolor/scalable/app
 install -m644 LICENSE THIRD-PARTY-NOTICES.md THIRD-PARTY-NOTICES-onnxruntime.txt "$stage/usr/share/doc/stata-companion/"
 install -m644 packaging/README.Debian "$stage/usr/share/doc/stata-companion/"
 install -m644 LICENSE "$stage/usr/share/doc/stata-companion/copyright"
+/usr/bin/python3 -B scripts/linux-crate-notices.py "${notice_flags[@]}" \
+    "$stage/usr/share/doc/stata-companion/THIRD-PARTY-NOTICES-rust-linux.txt"
 
 installed_size="$(du -sk "$stage/usr" | cut -f1)"
 cat > "$stage/DEBIAN/control" <<CONTROL
@@ -64,7 +78,7 @@ Maintainer: Local package builder <local@localhost>
 Installed-Size: $installed_size
 Depends: python3, python3-gi, gir1.2-gtk-3.0, gir1.2-gstreamer-1.0, gir1.2-secret-1,
  gstreamer1.0-pipewire, gstreamer1.0-plugins-base, gstreamer1.0-plugins-good,
- libc6 (>= 2.39), libgcc-s1, libstdc++6, libssl3t64, ca-certificates
+ libc6 (>= 2.39), libgcc-s1, libstdc++6, libssl3t64, ca-certificates$tauri_depends
 Recommends: gir1.2-gtklayershell-0.1, python3-gi-cairo, xdg-desktop-portal
 Description: Diablo II item recognition companion for Pop!_OS
  Recognize item tooltips locally, look up values, and optionally show an

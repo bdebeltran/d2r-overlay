@@ -8,4 +8,6 @@ The companion also supports local PNG analysis without the overlay.
 
 Package builds use the corresponding repository checkout and scripts/build-deb.sh.
 The Linux package contains the GTK companion and the bundled recognition models.
+Build with --with-tauri to add stata-companion-tauri, a WebKitGTK companion for
+local PNG analysis and COSMIC capture using the same package resources.
 See LICENSE and the third-party notices for licensing.

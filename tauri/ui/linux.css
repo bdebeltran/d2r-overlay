@@ -1,0 +1,18 @@
+html, body { min-height: 100%; overflow: auto; background: #16120e; }
+body { user-select: text; }
+main { box-sizing: border-box; max-width: 800px; margin: auto; padding: 24px; }
+.controls { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.controls label, #status, #item-base { color: #c4b69c; font-size: .85em; }
+.controls select { font: inherit; font-size: .85em; color: inherit; background: #241c12; padding: 3px 6px; border: 1px solid #6b5636; border-radius: 3px; }
+.controls button:disabled { opacity: .5; cursor: default; }
+:is(button, select):focus-visible { outline: 2px solid #eccc78; outline-offset: 2px; }
+#status { min-height: 1.4em; margin: 16px 0; overflow-wrap: anywhere; }
+#result { border-block-start: 1px solid var(--frame); padding-block-start: 16px; }
+#item-name { margin: 0; color: #eccc78; font: 1.85em 'Forum', Georgia, serif; overflow-wrap: anywhere; }
+#item-base { margin: 5px 0 16px; }
+#item-facts { display: grid; grid-template-columns: max-content 1fr; gap: 4px 14px; margin: 0; }
+#item-facts dt { color: #c4b69c; }
+#item-facts dd { margin: 0; }
+#item-stats { list-style: none; padding: 0; }
+#item-stats li { display: flex; gap: 12px; justify-content: space-between; padding: 4px 0; color: #c8c5f6; }
+#item-stats small { flex: none; color: #ae9b76; font-variant-numeric: tabular-nums; }
