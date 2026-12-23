@@ -13,6 +13,11 @@ The Linux package targets amd64 on Pop!_OS 24.04 with COSMIC Wayland. Its GTK la
 
 ## Desktop and production acceptance
 
-The COSMIC companion has passed real fullscreen recognition, the vendor-tooltip check, and stopping capture when the session locks on the development host. The clean Pop!_OS installation, operating-system revocation from a real desktop control, GTK panel visibility during locking, and native Windows gameplay need separate desktop evidence. Populated market rows also need a production response with asking prices or recent sales.
+- **Pop!_OS 24.04 COSMIC Wayland, amd64.** The installed GitHub Actions package recognized The Oculus in fullscreen Diablo on the development host. A fresh System76 live-ISO KVM guest installed the same package through APT. The stock ISO advertised zero ScreenCast sources. After updating the guest COSMIC desktop and portal and restarting the guest user services, the installed companion captured a generated fullscreen window and displayed No tooltip found.
+- **Capture teardown.** A real COSMIC lock dismissed the mapped GTK demo panel and removed the capture socket. With the monitor connected, removing the companion's specific live PipeWire source disabled the shortcut. Fresh picker approval restored capture. The COSMIC panel Stop Sharing control remains unverified.
+- **Stata.gg.** The installed GTK companion matched the public Small Charm of Good Luck listing in RotW Softcore Ladder and displayed its 1 Lem asking price. The live response contained zero sales. The local mock covered recent-sale rendering.
+- **Windows.** The native MSVC build and shared tests passed. Live Diablo gameplay remains unverified. [GitHub Actions run](https://github.com/bdebeltran/d2r-overlay/actions/runs/50710503325)
 
-Use the package and source archive from the same validation run when preparing distribution. Keep the tested commit, package version, checksums and compatibility results with the release.
+## Distribution
+
+The COSMIC preview promotes the exact tested Debian package from commit `9f2f1fa3074c8c8eac3da79cde4d7193466df5c1`. It retains Debian version `0.0.0~ci`. Publish it together with the corresponding source archive, checksums and the compatibility notes. The package includes the project license, ONNX Runtime notices and the Rust crate notices.
