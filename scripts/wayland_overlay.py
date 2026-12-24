@@ -1,5 +1,5 @@
 #!/usr/bin/python3
-"""Show a timed, input-transparent item summary on a Wayland output."""
+"""Show a timed item tooltip on a Wayland output."""
 
 import argparse
 import json
@@ -15,15 +15,37 @@ from gi.repository import Gdk, GLib, Gtk
 CSS = """
 window.overlay { background-color: transparent; }
 .overlay .card {
-    background-color: rgba(28, 23, 18, 0.92);
-    border: 1px solid #a98956;
-    border-radius: 8px;
+    background-color: rgba(15, 12, 12, 0.98);
+    border: 1px solid #8e6d3e;
+    box-shadow: inset 0 0 0 3px #2e221c;
     padding: 14px;
 }
-.overlay label { color: #eee5d6; }
-.overlay .title { color: #f5cd88; font-family: serif; font-size: 21px; }
-.overlay .meta { color: #c8b59a; }
-.overlay .price { color: #f5cd88; font-weight: bold; }
+.overlay label { color: #e8dcc7; }
+.overlay .title { color: #f1cf8b; font-family: serif; font-size: 22px; font-weight: bold; }
+.overlay .title.set { color: #abdc82; }
+.overlay .title.magic { color: #a5affb; }
+.overlay .title.rare { color: #f2e475; }
+.overlay .title.crafted { color: #f2a063; }
+.overlay .meta { color: #cabb9e; }
+.overlay .modifier { color: #aebaff; }
+.overlay .roll { color: #cabb9e; font-size: 0.9em; }
+.overlay .market { border-top: 1px solid #53402a; padding-top: 8px; }
+.overlay .price { color: #f1cf8b; }
+.overlay button {
+    background-image: none;
+    background-color: #27211e;
+    border: 1px solid #705637;
+    border-radius: 2px;
+    color: #f0dfc4;
+    text-shadow: none;
+}
+.overlay button.publish {
+    background-image: linear-gradient(to bottom, #752b23, #431915);
+    border-color: #a67c44;
+}
+.overlay button:hover { background-color: #453421; }
+.overlay button.publish:hover { background-image: linear-gradient(to bottom, #923c30, #60231c); }
+.overlay button:disabled { background-image: none; background-color: #211c1a; color: #978a76; }
 """
 
 DEMO = {
@@ -51,7 +73,27 @@ def text_row(text, css_class=None):
     return row
 
 
-def make_panel(layer, monitor, corner, item, input_region):
+def item_rows(item):
+    metadata = " · ".join(item[key] for key in ("rarity", "base_item", "base_tier") if item.get(key))
+    if metadata:
+        yield metadata, "meta"
+    for key, title in (
+        ("required_level", "Required level"), ("defense", "Defense"), ("damage", "Damage"),
+        ("speed", "Weapon speed"), ("max_sockets", "Maximum sockets"),
+    ):
+        if (value := item.get(key)) is not None:
+            yield f"{title} {value}", None
+    for key, title in (("defense_roll", "Defense roll"), ("base_defense", "Base defense roll")):
+        if (roll := item.get(key)) is not None:
+            yield f"{title} {roll['value']} ({roll['min']}–{roll['max']})", "roll"
+    rolls = item.get("rolls", [])
+    for index, stat in enumerate(item.get("stats", [])):
+        yield stat, "modifier"
+        if index < len(rolls) and (roll := rolls[index]) is not None:
+            yield f"Roll range {roll['min']}–{roll['max']}", "roll"
+
+
+def make_panel(layer, monitor, corner, item, cairo, *, check_price=None, publish=None):
     window = Gtk.Window()
     window.get_style_context().add_class("overlay")
     window.set_decorated(False)
@@ -74,23 +116,72 @@ def make_panel(layer, monitor, corner, item, input_region):
         layer.set_anchor(window, edge, True)
         layer.set_margin(window, edge, 18)
 
-    def set_input_region(widget):
-        widget.get_window().input_shape_combine_region(input_region, 0, 0)
-
-    window.connect_after("map", set_input_region)
-    card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=5)
+    card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
     card.get_style_context().add_class("card")
-    card.add(text_row(item["name"][:100], "title"))
-    metadata = " · ".join(item[key] for key in ("rarity", "base_item") if item.get(key))
-    if metadata:
-        card.add(text_row(metadata[:120], "meta"))
+    title = text_row(item["name"], "title")
+    rarity = (item.get("rarity") or "").lower()
+    if rarity in {"set", "magic", "rare", "crafted"}:
+        title.get_style_context().add_class(rarity)
+    card.add(title)
+
+    details = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=3)
+    for value, css_class in item_rows(item):
+        details.add(text_row(value, css_class))
+    geometry = monitor.get_geometry()
+    scroll = Gtk.ScrolledWindow()
+    scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+    scroll.set_min_content_width(min(340, max(180, geometry.width - 80)))
+    scroll.set_max_content_height(min(350, max(80, geometry.height - 240)))
+    scroll.set_propagate_natural_height(True)
+    scroll.set_overlay_scrolling(False)
+    scroll.add(details)
+    card.add(scroll)
+
+    market = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+    market.get_style_context().add_class("market")
     price = text_row("", "price")
     price.set_no_show_all(True)
-    card.add(price)
-    for modifier in item.get("stats", [])[:4]:
-        card.add(text_row(modifier[:160]))
+    market.add(price)
+    actions = Gtk.Box(spacing=8)
+    price_button = listing_button = None
+    if check_price is not None:
+        price_button = Gtk.Button(label="Check price")
+        price_button.connect("clicked", check_price)
+        actions.pack_start(price_button, True, True, 0)
+    if publish is not None:
+        listing_button = Gtk.Button(label="Publish on Stata.gg")
+        listing_button.get_style_context().add_class("publish")
+        listing_button.set_tooltip_text("Review the captured item before sending a draft to your paired account.")
+        listing_button.connect("clicked", publish)
+        actions.pack_start(listing_button, True, True, 0)
+    if actions.get_children():
+        market.add(actions)
+    card.add(market)
     window.add(card)
-    return window, price
+
+    def set_input_region(*_):
+        if not window.get_mapped():
+            return
+        region = cairo.Region()
+        if actions.get_children():
+            for control in (price_button, listing_button, scroll.get_vscrollbar()):
+                if control is None or not control.get_mapped() or not control.is_sensitive():
+                    continue
+                position = control.translate_coordinates(window, 0, 0)
+                if position is not None:
+                    region.union(cairo.RectangleInt(
+                        *position, control.get_allocated_width(), control.get_allocated_height()
+                    ))
+        window.get_window().input_shape_combine_region(region, 0, 0)
+
+    for control in (price_button, listing_button, scroll.get_vscrollbar()):
+        if control is not None:
+            control.connect("notify::sensitive", set_input_region)
+            control.connect("map", set_input_region)
+            control.connect("unmap", set_input_region)
+    window.connect_after("map", set_input_region)
+    window.connect_after("size-allocate", set_input_region)
+    return window, price, price_button, listing_button
 
 
 class Overlay:
@@ -109,10 +200,12 @@ class Overlay:
         if not GtkLayerShell.is_supported():
             raise RuntimeError("This desktop does not support layer-shell.")
         self.layer = GtkLayerShell
-        self.region = cairo.Region()
+        self.cairo = cairo
         self.display = Gdk.Display.get_default()
         self.window = None
         self.price = None
+        self.price_button = None
+        self.listing_button = None
         self.monitor = None
         self.timer = None
         self.provider = Gtk.CssProvider()
@@ -124,26 +217,33 @@ class Overlay:
     def monitors(self):
         return [self.display.get_monitor(i) for i in range(self.display.get_n_monitors())]
 
-    def show(self, monitor, corner, item, duration, on_closed=None):
+    def show(self, monitor, corner, item, duration, on_closed=None, *, check_price=None, publish=None):
         self.dismiss()
         if monitor not in self.monitors():
             raise RuntimeError("The selected overlay display is unavailable.")
-        window, self.price = make_panel(self.layer, monitor, corner, item, self.region)
+        window, self.price, self.price_button, self.listing_button = make_panel(
+            self.layer, monitor, corner, item, self.cairo, check_price=check_price, publish=publish
+        )
         self.window = window
         self.monitor = monitor
         window.connect("destroy", self._closed, on_closed)
         window.show_all()
-        self.duration_ms = duration * 1000
-        self.timer = GLib.timeout_add(self.duration_ms, self._timeout)
+        self.timer = GLib.timeout_add(duration * 1000, self._timeout)
 
-    def set_price(self, text, *, keep_visible=False):
+    def set_price(self, text, *, timeout=None):
         if self.price is None:
             return
-        self.price.set_text(text[:160])
+        self.price.set_text(text)
         self.price.set_visible(bool(text))
-        if keep_visible and self.timer is not None:
+        if timeout is not None and self.timer is not None:
             GLib.source_remove(self.timer)
-            self.timer = GLib.timeout_add(self.duration_ms, self._timeout)
+            self.timer = GLib.timeout_add(timeout * 1000, self._timeout)
+
+    def set_actions(self, *, price, publish):
+        if self.price_button is not None:
+            self.price_button.set_sensitive(price)
+        if self.listing_button is not None:
+            self.listing_button.set_sensitive(publish)
 
     def _timeout(self):
         self.timer = None
@@ -156,6 +256,8 @@ class Overlay:
             self.timer = None
         self.window = None
         self.price = None
+        self.price_button = None
+        self.listing_button = None
         self.monitor = None
         if on_closed:
             on_closed()

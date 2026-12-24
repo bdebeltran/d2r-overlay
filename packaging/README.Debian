@@ -6,6 +6,15 @@ Use stata-account status, pair or sign-out to manage the desktop keyring entry.
 The optional Wayland panel uses gtk-layer-shell and the PyGObject Cairo binding.
 The companion also supports local PNG analysis without the overlay.
 
+Choose the item's RotW realm in the companion. The in-game tooltip shows the
+recognized item and its stat rolls. Select Check price to look up the Stata.gg
+estimate or market comparables. Enable Auto-check overlay price to look up
+supported items on capture. An asking price is the seller's advertised price.
+
+Select Publish on Stata.gg to review the recognized item and tooltip crop.
+Send draft uses your paired account. Open the draft on Stata.gg to confirm
+the listing.
+
 Package builds use the corresponding repository checkout and scripts/build-deb.sh.
 The Linux package contains the GTK companion and the bundled recognition models.
 Build with --with-tauri to add stata-companion-tauri, a WebKitGTK companion for

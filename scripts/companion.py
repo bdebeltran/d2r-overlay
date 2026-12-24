@@ -28,15 +28,15 @@ ECONOMIES = {
     "hc-nonladder": ("HC Non-Ladder", "hardcore", False),
 }
 STYLE = """
-window { background-color: #1b1a18; color: #f3ede2; }
-headerbar { background-image: none; background-color: #231f1b; color: #f3ede2; }
+window { background-color: #171211; color: #f3ede2; }
+headerbar { background-image: none; background-color: #251b17; color: #f3ede2; }
 label { color: #f3ede2; }
-button { background-image: none; background-color: #373026; color: #f3ede2; }
-button.suggested-action { background-color: #a77a3e; color: #16130f; }
+button { background-image: none; background-color: #382923; color: #f3ede2; }
+button.suggested-action { background-color: #6a2920; border-color: #a57e49; color: #f1dfc2; }
 button:disabled { background-color: #292622; color: #9d9385; }
 .status { color: #c6b9a5; }
 .heading { font-family: serif; font-size: 26px; color: #f4cd89; }
-.modifier { color: #e5d7bc; }
+.modifier { color: #b9c0ff; }
 .roll { color: #b9aa91; }
 separator { background-color: #4b4134; }
 """
@@ -167,6 +167,27 @@ def market_row(row, sold):
         value += f" · {date.split('T', 1)[0]}"
     modifiers = row.get("lines", []) + row.get("others", [])
     return value + ("\n" + " · ".join(modifiers) if modifiers else "")
+
+
+def market_price(market):
+    if market["nearest"]:
+        return "Stata.gg found only nearby comparables. See the companion."
+    summary, unit = market.get("summary"), market.get("unit")
+    if summary and unit:
+        return f"Median sale {summary['median']:g} {currency_name(unit)} · {summary['n']} sales"
+    for row in market["sales"]:
+        if row.get("paid"):
+            value = currency_parts(row["paid"])
+            if row["quantity"] > 1:
+                value += f" for {row['quantity']} items"
+            return f"Recent sale {value}"
+    for row in market["asks"]:
+        if row["prices"]:
+            value = currency_parts(row["prices"][0])
+            if row["quantity"] > 1:
+                value += " each" if row["price_unit"] == "each" else f" for {row['quantity']} items"
+            return f"Asking price {value}"
+    return "No firm Stata.gg price for this item."
 
 
 class Companion:
@@ -440,13 +461,6 @@ class Companion:
         self.status.set_text(status)
         self.result.show_all()
         self.show_overlay(item)
-        if self.overlay is not None and self.overlay.window is not None and self.auto_price.get_active():
-            if self.lookup_command() in {"quote", "currency"}:
-                if self.economy.get_active_id() not in ECONOMIES:
-                    self.overlay.set_price("Choose a realm in the companion")
-                else:
-                    self.auto_price_generation = self.lookup_generation
-                    self.try_auto_price()
 
     def refresh_overlay_outputs(self):
         self.overlay_outputs = self.overlay.monitors()
@@ -502,8 +516,11 @@ class Companion:
             self.overlay.show(
                 self.overlay_outputs[int(output)], self.overlay_corner.get_active_id(),
                 item, self.overlay_seconds, self.overlay_closed,
+                check_price=self.lookup, publish=self.preview_listing,
             )
             self.hide_overlay_button.set_sensitive(True)
+            self.update_actions()
+            self.prepare_overlay_price()
         except (IndexError, GLib.Error, RuntimeError):
             self.overlay_output.set_active_id("off")
             self.status.set_text("Overlay unavailable. The item is shown in the companion.")
@@ -511,15 +528,14 @@ class Companion:
     def realm_changed(self, *_):
         self.clear_market()
         self.auto_price_generation = None
-        self.set_overlay_price("")
         self.lookup_generation += 1
         self.price_status.set_text("")
-        self.update_lookup_button()
-        self.listing_button.set_sensitive(self.listing_preview is not None and not self.closing)
+        self.update_actions()
+        self.prepare_overlay_price()
 
-    def preview_listing(self, *_):
+    def preview_listing(self, source=None):
         draft = self.listing_preview
-        if draft is None:
+        if draft is None or self.draft_process is not None or self.closing:
             return
         if isinstance(draft, str):
             self.price_status.set_text(f"Listing preview unavailable. {draft}")
@@ -537,9 +553,13 @@ class Companion:
                     GdkPixbuf.InterpType.BILINEAR,
                 )
 
-            dialog = Gtk.Dialog(title="Listing preview", transient_for=self.window, modal=True)
+            if source is not None and self.overlay is not None and source is self.overlay.listing_button:
+                self.dismiss_overlay()
+                self.window.present()
+            dialog = Gtk.Dialog(title="Publish on Stata.gg", transient_for=self.window, modal=True)
             dialog.add_button("_Close", Gtk.ResponseType.CLOSE)
             send = dialog.add_button("_Send draft", Gtk.ResponseType.ACCEPT)
+            send.get_style_context().add_class("suggested-action")
             dialog.set_default_response(Gtk.ResponseType.CLOSE)
             selected_realm = self.economy.get_active_id()
             send.set_sensitive(selected_realm in ECONOMIES and self.draft_process is None)
@@ -596,6 +616,7 @@ class Companion:
         except GLib.Error as error:
             self.show_draft_status(error.message, review=identity if command == "resolve-draft" else None)
             return
+        self.update_actions()
         self.show_draft_status("Sending draft…" if command == "draft" else "Clearing draft status…")
         self.draft_process.communicate_utf8_async(
             json.dumps(payload), None, self.draft_finished, (command, identity)
@@ -605,6 +626,7 @@ class Companion:
         self.draft_process = None
         if self.closing:
             return
+        self.update_actions()
         command, identity = context
         try:
             _, output, errors = process.communicate_utf8_finish(result)
@@ -684,38 +706,57 @@ class Companion:
             return "market"
         return None
 
-    def update_lookup_button(self):
+    def update_actions(self):
         command = self.lookup_command()
         self.lookup_button.set_label({
             "market": "Search _market",
             "currency": "Check currency _value",
         }.get(command, "_Check price"))
-        self.lookup_button.set_sensitive(
-            command is not None and self.economy.get_active_id() in ECONOMIES
-            and self.lookup_process is None and not self.closing
-        )
-
-    def set_overlay_price(self, text, *, keep_visible=False):
+        realm_selected = self.economy.get_active_id() in ECONOMIES
+        can_price = command is not None and realm_selected and self.lookup_process is None and not self.closing
+        can_preview = self.listing_preview is not None and self.draft_process is None and not self.closing
+        self.lookup_button.set_sensitive(can_price)
+        self.listing_button.set_sensitive(can_preview)
         if self.overlay is not None:
-            self.overlay.set_price(text, keep_visible=keep_visible)
+            self.overlay.set_actions(
+                price=can_price,
+                publish=can_preview and isinstance(self.listing_preview, dict) and realm_selected,
+            )
 
-    def auto_price_changed(self, button):
-        if not button.get_active():
-            self.auto_price_generation = None
-            self.set_overlay_price("")
+    def set_overlay_price(self, text, *, timeout=None):
+        if self.overlay is not None:
+            self.overlay.set_price(text, timeout=timeout)
+
+    def auto_price_changed(self, _button):
+        self.auto_price_generation = None
+        self.prepare_overlay_price()
+
+    def prepare_overlay_price(self):
+        if self.overlay is None or self.overlay.window is None:
+            return
+        if self.economy.get_active_id() not in ECONOMIES:
+            self.set_overlay_price("Choose a realm in the companion to price or publish.")
+        elif self.lookup_command() is None:
+            self.set_overlay_price("Stata.gg pricing unavailable for this item.")
+        elif self.auto_price.get_active():
+            self.auto_price_generation = self.lookup_generation
+            self.try_auto_price()
+        else:
+            realm, _, _ = ECONOMIES[self.economy.get_active_id()]
+            self.set_overlay_price(f"Stata.gg · RotW {realm}")
 
     def try_auto_price(self):
         if self.auto_price_generation != self.lookup_generation or self.closing:
             return
         if self.lookup_process is not None:
-            self.set_overlay_price("Waiting to check price…")
+            self.set_overlay_price("Waiting to check price…", timeout=max(self.overlay_seconds, 12))
             return
         self.auto_price_generation = None
         self.lookup(automatic=True)
 
-    def lookup(self, *_, automatic=False):
+    def lookup(self, *_, automatic=False, command=None):
         realm = self.economy.get_active_id()
-        command = self.lookup_command()
+        command = command or self.lookup_command()
         if command is None or realm not in ECONOMIES or self.lookup_process is not None:
             return
         remaining = self.lookup_blocked_until.get(command, 0) - time.monotonic()
@@ -745,9 +786,11 @@ class Companion:
             "market": "Searching the Stata.gg market…",
             "currency": "Checking currency value with Stata.gg…",
         }[command])
-        if command in {"quote", "currency"}:
-            self.set_overlay_price("Checking price…")
-        self.update_lookup_button()
+        self.set_overlay_price(
+            "Searching the Stata.gg market…" if command == "market" else "Checking Stata.gg price…",
+            timeout=max(self.overlay_seconds, 12),
+        )
+        self.update_actions()
         self.lookup_process.communicate_utf8_async(
             json.dumps(request), None, self.lookup_finished, (self.lookup_generation, command, automatic)
         )
@@ -755,17 +798,19 @@ class Companion:
     def lookup_finished(self, process, result, context):
         generation, command, automatic = context
         self.lookup_process = None
+        if self.auto_price_generation == generation:
+            self.auto_price_generation = None
         if self.closing:
             return
-        self.update_lookup_button()
-        show_price = command in {"quote", "currency"} and (not automatic or self.auto_price.get_active())
+        self.update_actions()
+        show_price = not automatic or self.auto_price.get_active()
         try:
             _, output, errors = process.communicate_utf8_finish(result)
             if not process.get_successful():
                 if generation == self.lookup_generation:
                     self.price_status.set_text(errors.strip() or "Stata.gg lookup failed.")
                     if show_price:
-                        self.set_overlay_price("Price lookup failed", keep_visible=True)
+                        self.set_overlay_price("Price lookup failed", timeout=self.overlay_seconds)
                 return
             quote = json.loads(output)
             status = quote["status"]
@@ -783,9 +828,12 @@ class Companion:
                 if status == "currency":
                     text = f"Currency value {quote['ber']:g} Ber{detail}"
                 else:
-                    text = f"Estimate {quote['count']:g} {quote['rune']}{detail}"
+                    text = f"Stata.gg estimate {quote['count']:g} {quote['rune']}{detail}"
             elif status == "market":
                 text = self.render_market(quote["market"])
+            elif status == "no_estimate" and self.market_item is not None and show_price:
+                self.lookup(automatic=automatic, command="market")
+                return
             elif status == "throttled":
                 text = f"Rate limited. Try again in {delay} seconds."
             else:
@@ -805,14 +853,17 @@ class Companion:
                     "unauthorized": "Stata.gg pairing expired",
                     "no_estimate": "No rune estimate",
                     "no_currency_value": "No currency value",
+                    "no_matches": "No matching listings or sales on Stata.gg",
                     "unavailable": "Stata.gg unavailable",
                 }.get(status, text)
-                self.set_overlay_price(short, keep_visible=True)
+                if status == "market":
+                    short = market_price(quote["market"])
+                self.set_overlay_price(short, timeout=self.overlay_seconds)
         except (GLib.Error, ValueError, KeyError, TypeError):
             if generation == self.lookup_generation:
                 self.price_status.set_text("Stata.gg lookup returned an invalid response.")
                 if show_price:
-                    self.set_overlay_price("Price lookup failed", keep_visible=True)
+                    self.set_overlay_price("Price lookup failed", timeout=self.overlay_seconds)
         finally:
             self.try_auto_price()
 
